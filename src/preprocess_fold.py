@@ -1,0 +1,182 @@
+"""
+Phase-folding sobre CSVs ya procesados.
+- Positivos: pliega usando koi_period y koi_time0bk (catálogo NEA)
+- Negativos: corre BLS para encontrar el período dominante y pliega allí
+Salida: data/folded/KIC_{id}_label{0|1}.csv con columnas (phase, flux_norm)
+        — 200 puntos uniformes en fase ∈ [-0.5, 0.5).
+"""
+
+import os
+import warnings
+import numpy as np
+import pandas as pd
+import lightkurve as lk
+from tqdm import tqdm
+
+warnings.filterwarnings("ignore")
+
+PROCESSED_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "processed")
+FOLDED_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "folded")
+RAW_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "raw")
+
+N_BINS = 200
+BLS_PERIOD_MIN = 0.5    # días
+BLS_PERIOD_MAX = 30.0   # días
+BLS_PERIOD_STEP = 0.05  # días
+
+
+def normalize_robust(flux: np.ndarray) -> np.ndarray:
+    """Normalización robusta: (flux - mediana) / (0.5 * IQR aprox.)."""
+    median = np.nanmedian(flux)
+    p84 = np.nanpercentile(flux, 84)
+    p16 = np.nanpercentile(flux, 16)
+    scale = 0.5 * (p84 - p16)
+    if scale == 0 or not np.isfinite(scale):
+        scale = 1.0
+    return ((flux - median) / scale).astype(np.float32)
+
+
+def fold_to_bins(time: np.ndarray, flux: np.ndarray, period: float,
+                 epoch_time: float | None = None, n_bins: int = N_BINS) -> np.ndarray | None:
+    """Construye un LightCurve, pliega y bin-ea a n_bins puntos uniformes.
+    Retorna np.array shape (n_bins,) o None si falla."""
+    try:
+        lc = lk.LightCurve(time=time, flux=flux)
+        if epoch_time is not None:
+            lc_folded = lc.fold(period=period, epoch_time=epoch_time)
+        else:
+            lc_folded = lc.fold(period=period)
+        lc_binned = lc_folded.bin(bins=n_bins)
+        binned_flux = np.asarray(lc_binned.flux.value, dtype=np.float32)
+        # Si quedan NaNs (bins vacíos), interpolar linealmente
+        if np.isnan(binned_flux).any():
+            valid = ~np.isnan(binned_flux)
+            if valid.sum() < 10:
+                return None
+            x = np.arange(len(binned_flux))
+            binned_flux = np.interp(x, x[valid], binned_flux[valid]).astype(np.float32)
+        return binned_flux
+    except Exception as e:
+        print(f"    Error fold/bin: {e}")
+        return None
+
+
+def find_bls_period(time: np.ndarray, flux: np.ndarray) -> float | None:
+    """Corre BLS y retorna el período de máxima potencia, o None si falla."""
+    try:
+        lc = lk.LightCurve(time=time, flux=flux)
+        period_grid = np.arange(BLS_PERIOD_MIN, BLS_PERIOD_MAX, BLS_PERIOD_STEP)
+        pg = lc.to_periodogram(method="bls", period=period_grid)
+        return float(pg.period_at_max_power.value)
+    except Exception as e:
+        print(f"    Error BLS: {e}")
+        return None
+
+
+def process_positives(pos_catalog: pd.DataFrame):
+    """Pliega cada CSV positivo usando koi_period y koi_time0bk del catálogo."""
+    print("Procesando positivos (con planeta)...")
+    pos_lookup = pos_catalog.set_index("kepid").to_dict("index")
+
+    files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label1.csv")]
+    ok, fail = 0, 0
+    for fname in tqdm(files, desc="positivos"):
+        kepid = int(fname.replace("KIC_", "").replace("_label1.csv", ""))
+        out_path = os.path.join(FOLDED_DIR, fname)
+        if os.path.exists(out_path):
+            ok += 1
+            continue
+
+        meta = pos_lookup.get(kepid)
+        if meta is None or pd.isna(meta.get("koi_period")):
+            fail += 1
+            continue
+
+        df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+        time = df["time"].values.astype(np.float64)
+        flux = normalize_robust(df["flux"].values.astype(np.float64))
+
+        period = float(meta["koi_period"])
+        t0 = float(meta["koi_time0bk"]) if not pd.isna(meta.get("koi_time0bk")) else None
+
+        binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
+        if binned is None:
+            fail += 1
+            continue
+
+        phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+        pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
+        ok += 1
+
+    print(f"  Positivos OK: {ok} | Fallaron: {fail}")
+
+
+def process_negatives():
+    """Pliega cada CSV negativo usando BLS para encontrar el período dominante."""
+    print("\nProcesando negativos (sin planeta) — corriendo BLS...")
+    files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label0.csv")]
+    ok, fail = 0, 0
+    for fname in tqdm(files, desc="negativos"):
+        out_path = os.path.join(FOLDED_DIR, fname)
+        if os.path.exists(out_path):
+            ok += 1
+            continue
+
+        df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+        time = df["time"].values.astype(np.float64)
+        flux = normalize_robust(df["flux"].values.astype(np.float64))
+
+        period = find_bls_period(time, flux)
+        if period is None:
+            fail += 1
+            continue
+
+        binned = fold_to_bins(time, flux, period=period, epoch_time=None)
+        if binned is None:
+            fail += 1
+            continue
+
+        phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+        pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
+        ok += 1
+
+    print(f"  Negativos OK: {ok} | Fallaron: {fail}")
+
+
+def load_folded_index() -> pd.DataFrame:
+    """Índice de todos los CSVs plegados con ruta y etiqueta."""
+    if not os.path.exists(FOLDED_DIR):
+        return pd.DataFrame(columns=["path", "kic_id", "label"])
+    files = [f for f in os.listdir(FOLDED_DIR) if f.endswith(".csv")]
+    records = []
+    for fname in files:
+        parts = fname.replace(".csv", "").split("_label")
+        if len(parts) == 2:
+            kic_id = parts[0].replace("KIC_", "")
+            try:
+                label = int(parts[1])
+                records.append({"path": os.path.join(FOLDED_DIR, fname), "kic_id": kic_id, "label": label})
+            except ValueError:
+                continue
+    return pd.DataFrame(records)
+
+
+if __name__ == "__main__":
+    pos_csv = os.path.join(RAW_DIR, "labels_positive.csv")
+    if not os.path.exists(pos_csv):
+        print("ERROR: Falta labels_positive.csv en data/raw/. Ejecuta primero src/download.py.")
+        exit(1)
+    if not os.path.exists(PROCESSED_DIR) or not os.listdir(PROCESSED_DIR):
+        print("ERROR: data/processed/ está vacío. Ejecuta primero src/preprocess.py.")
+        exit(1)
+
+    os.makedirs(FOLDED_DIR, exist_ok=True)
+    pos_df = pd.read_csv(pos_csv)
+
+    process_positives(pos_df)
+    process_negatives()
+
+    index = load_folded_index()
+    print(f"\nTotal plegados: {len(index)}")
+    if len(index) > 0:
+        print(index["label"].value_counts().to_string())

@@ -1,0 +1,250 @@
+"""
+Predicción sobre estrellas reales (TESS o Kepler).
+Para cada estrella: descarga, preprocesa, corre BLS, pliega y clasifica.
+
+Uso:
+    python src/predict.py                          # demo con 6 estrellas conocidas
+    python src/predict.py --tic 150428135          # TOI-700 por TIC ID (TESS)
+    python src/predict.py --kic 757450             # Kepler-4 por KIC ID
+    python src/predict.py --tic 150428135 260647166 332064670
+"""
+
+import os
+import sys
+import argparse
+import warnings
+import numpy as np
+import pandas as pd
+import torch
+import lightkurve as lk
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+warnings.filterwarnings("ignore")
+
+sys.path.insert(0, os.path.dirname(__file__))
+from model_fold import FoldedTransitClassifier
+from preprocess_fold import normalize_robust, fold_to_bins, find_bls_period
+
+MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
+MODEL_PATH = os.path.join(MODELS_DIR, "best_model_fold.pth")
+RESULTS_DIR = os.path.join(os.path.dirname(__file__), "..", "results")
+N_BINS = 200
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+# Estrellas demo: (nombre, misión, id, ¿tiene planeta confirmado?)
+DEMO_STARS = [
+    ("Kepler-4",     "Kepler", "KIC 757450",    True),
+    ("Kepler-10",    "Kepler", "KIC 11904151",   True),
+    ("Kepler-22",    "Kepler", "KIC 10593626",   True),
+    ("KIC 3542116",  "Kepler", "KIC 3542116",    False),  # no planeta conocido
+    ("TOI-700",      "TESS",   "TIC 150428135",  True),
+    ("TIC 260647166","TESS",   "TIC 260647166",  False),  # no planeta conocido
+]
+
+
+def load_model() -> FoldedTransitClassifier:
+    if not os.path.exists(MODEL_PATH):
+        raise FileNotFoundError(
+            f"Modelo no encontrado: {MODEL_PATH}\n"
+            "Ejecuta primero: python src/train_fold.py"
+        )
+    model = FoldedTransitClassifier().to(DEVICE)
+    model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE))
+    model.eval()
+    return model
+
+
+def download_lightcurve(star_id: str, mission: str) -> tuple[np.ndarray, np.ndarray] | None:
+    """Descarga y preprocesa la curva de luz. Retorna (time, flux) o None."""
+    try:
+        results = lk.search_lightcurve(star_id, mission=mission, exptime="long")
+        if len(results) == 0:
+            # Intentar sin filtrar cadencia
+            results = lk.search_lightcurve(star_id, mission=mission)
+        if len(results) == 0:
+            print(f"    Sin resultados para {star_id} ({mission})")
+            return None
+
+        lc_collection = results.download_all(quality_bitmask="default")
+        lc = lc_collection.stitch() if hasattr(lc_collection, "stitch") else lc_collection[0]
+    except Exception as e:
+        print(f"    Error descargando {star_id}: {e}")
+        return None
+
+    lc = lc.remove_nans()
+    if len(lc) < 200:
+        print(f"    Muy pocos puntos: {len(lc)}")
+        return None
+
+    try:
+        lc = lc.flatten(window_length=401)
+    except Exception:
+        pass
+
+    flux = lc.flux.value.astype(np.float64)
+    median = np.nanmedian(flux)
+    if median == 0 or not np.isfinite(median):
+        return None
+    flux = flux / median
+
+    median_f = np.nanmedian(flux)
+    std_f = np.nanstd(flux)
+    mask = np.abs(flux - median_f) <= 5 * std_f
+    time = lc.time.value[mask]
+    flux = flux[mask]
+
+    if len(flux) < 200:
+        return None
+
+    return time.astype(np.float64), flux.astype(np.float64)
+
+
+@torch.no_grad()
+def predict_star(model: FoldedTransitClassifier, folded_flux: np.ndarray) -> float:
+    """Retorna la probabilidad (0-1) de que la estrella tenga un planeta en tránsito."""
+    flux_norm = normalize_robust(folded_flux)
+    x = torch.tensor(flux_norm, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(DEVICE)
+    logit = model(x)
+    prob = torch.sigmoid(logit).item()
+    return prob
+
+
+def analyze_star(name: str, star_id: str, mission: str,
+                 model: FoldedTransitClassifier) -> tuple[dict, np.ndarray | None]:
+    """Devuelve (result_dict, folded_flux_or_None)."""
+    print(f"\n{'='*55}")
+    print(f"  {name}  ({star_id}, {mission})")
+    print(f"{'='*55}")
+
+    result = {"name": name, "star_id": star_id, "mission": mission,
+              "prob": None, "period": None, "status": "ok"}
+
+    print("  [1/3] Descargando curva de luz...")
+    lc_data = download_lightcurve(star_id, mission)
+    if lc_data is None:
+        print("  FALLÓ: no se pudo obtener la curva de luz.")
+        result["status"] = "download_failed"
+        return result, None
+
+    time, flux = lc_data
+    print(f"        {len(flux):,} puntos | tiempo: {time[0]:.1f} – {time[-1]:.1f} días")
+
+    print("  [2/3] Corriendo BLS para encontrar período...")
+    period = find_bls_period(time, flux)
+    if period is None:
+        print("  FALLÓ: BLS no encontró período.")
+        result["status"] = "bls_failed"
+        return result, None
+    print(f"        Período candidato: {period:.4f} días")
+    result["period"] = period
+
+    folded = fold_to_bins(time, flux, period=period, n_bins=N_BINS)
+    if folded is None:
+        print("  FALLÓ: no se pudo plegar la curva.")
+        result["status"] = "fold_failed"
+        return result, None
+
+    print("  [3/3] Clasificando con el modelo...")
+    prob = predict_star(model, folded)
+    result["prob"] = prob
+
+    verdict = "CON PLANETA" if prob >= 0.5 else "SIN PLANETA"
+    confidence = "alta" if abs(prob - 0.5) > 0.25 else "baja"
+    print(f"\n  >>> Probabilidad de tránsito: {prob:.3f} ({prob*100:.1f}%)")
+    print(f"  >>> Veredicto: {verdict}  [confianza {confidence}]")
+
+    return result, folded
+
+
+def print_summary(results: list[dict]):
+    print(f"\n{'='*55}")
+    print("RESUMEN")
+    print(f"{'='*55}")
+    print(f"{'Estrella':<20} {'Período(d)':<12} {'Prob.':<8} {'Veredicto'}")
+    print("-" * 55)
+    for r in results:
+        if r["status"] != "ok":
+            print(f"{r['name']:<20} {'—':<12} {'—':<8} ERROR ({r['status']})")
+        else:
+            verdict = "CON PLANETA" if r["prob"] >= 0.5 else "SIN PLANETA"
+            print(f"{r['name']:<20} {r['period']:<12.4f} {r['prob']:<8.3f} {verdict}")
+    print()
+
+
+def save_plot(results: list[dict], star_data: list[tuple]):
+    """Guarda figura con las curvas plegadas y sus probabilidades."""
+    valid = [(r, d) for r, d in zip(results, star_data) if r["status"] == "ok" and d is not None]
+    if not valid:
+        return
+
+    n = len(valid)
+    ncols = min(3, n)
+    nrows = (n + ncols - 1) // ncols
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5 * ncols, 3.5 * nrows))
+    axes = np.array(axes).reshape(-1) if n > 1 else [axes]
+
+    phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+    for ax, (r, folded) in zip(axes, valid):
+        flux_norm = normalize_robust(folded)
+        color = "#2196F3" if r["prob"] >= 0.5 else "#9E9E9E"
+        ax.plot(phase, flux_norm, linewidth=0.9, color=color)
+        ax.axvline(0, color="red", linewidth=0.7, alpha=0.6, linestyle="--")
+        verdict = "CON PLANETA" if r["prob"] >= 0.5 else "SIN PLANETA"
+        ax.set_title(f"{r['name']}\nP={r['period']:.3f}d | p={r['prob']:.2f} → {verdict}",
+                     fontsize=8, color=color)
+        ax.set_xlabel("Fase", fontsize=7)
+        ax.set_ylabel("Flujo norm.", fontsize=7)
+        ax.tick_params(labelsize=6)
+
+    for ax in axes[len(valid):]:
+        ax.set_visible(False)
+
+    plt.suptitle("NewWorlds — Predicciones sobre datos reales", fontsize=10, y=1.02)
+    plt.tight_layout()
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+    out_path = os.path.join(RESULTS_DIR, "predictions.png")
+    plt.savefig(out_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Figura guardada en: {out_path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Predice planetas en tránsito con NewWorlds")
+    parser.add_argument("--tic", nargs="+", type=int, metavar="ID",
+                        help="TIC IDs de TESS (ej: --tic 150428135 260647166)")
+    parser.add_argument("--kic", nargs="+", type=int, metavar="ID",
+                        help="KIC IDs de Kepler (ej: --kic 757450)")
+    args = parser.parse_args()
+
+    if args.tic or args.kic:
+        stars = []
+        if args.tic:
+            for tid in args.tic:
+                stars.append((f"TIC {tid}", f"TIC {tid}", "TESS"))
+        if args.kic:
+            for kid in args.kic:
+                stars.append((f"KIC {kid}", f"KIC {kid}", "Kepler"))
+    else:
+        stars = [(name, sid, mission) for name, mission, sid, _ in DEMO_STARS]
+
+    print(f"\nCargando modelo desde {MODEL_PATH}...")
+    model = load_model()
+    print(f"Modelo cargado. Dispositivo: {DEVICE}")
+    print(f"\nAnalizando {len(stars)} estrellas...\n")
+
+    results = []
+    folded_curves = []
+
+    for name, star_id, mission in stars:
+        r, folded = analyze_star(name, star_id, mission, model)
+        results.append(r)
+        folded_curves.append(folded)
+
+    print_summary(results)
+    save_plot(results, folded_curves)
+
+
+if __name__ == "__main__":
+    main()

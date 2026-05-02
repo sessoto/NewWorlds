@@ -1,0 +1,169 @@
+"""
+Descarga catálogos de estrellas Kepler para detección de tránsitos.
+Filtra por tipo solar (Teff 5300-6300 K, logg 4.0-4.5) y selecciona
+las 100 más cercanas a la Tierra usando distancias Gaia (Berger+2020).
+"""
+
+import os
+from io import StringIO
+import requests
+import pandas as pd
+import numpy as np
+
+RAW_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "raw")
+
+TEFF_MIN, TEFF_MAX = 5300, 6300   # Rango solar ±~500 K (Sol=5778 K)
+LOGG_MIN, LOGG_MAX = 4.0, 4.5    # Enana de secuencia principal tipo G (Sol=4.44)
+
+NEA_TAP = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
+
+
+def _nea_query(sql: str) -> pd.DataFrame:
+    resp = requests.get(NEA_TAP, params={"query": sql.strip(), "format": "csv"}, timeout=90)
+    resp.raise_for_status()
+    return pd.read_csv(StringIO(resp.text))
+
+
+def get_kepler_distances_berger(teff_min=TEFF_MIN, teff_max=TEFF_MAX,
+                                logg_min=LOGG_MIN, logg_max=LOGG_MAX) -> pd.DataFrame:
+    """
+    Descarga el catálogo Berger+2020 (J/AJ/159/280) via Vizier.
+    Contiene ~186k estrellas Kepler con parámetros de Gaia y distancias en parsecs.
+    Filtra por tipo solar y retorna DataFrame con columnas: kepid, sy_dist, st_teff, st_logg.
+    """
+    print("  Consultando Berger+2020 (Gaia+Kepler, ~186k estrellas)...")
+    from astroquery.vizier import Vizier
+    v = Vizier(row_limit=-1)
+    result = v.query_constraints(
+        catalog="J/AJ/159/280/table2",
+        Teff=f"{teff_min}..{teff_max}",
+        logg=f"{logg_min}..{logg_max}",
+    )
+    if not result or len(result) == 0:
+        raise RuntimeError("Vizier no retornó resultados para J/AJ/159/280/table2")
+
+    df = result[0].to_pandas()
+
+    # Mapear columnas del catálogo a nombres internos
+    col_map = {}
+    for c in df.columns:
+        cl = c.lower().strip()
+        if cl == "kic":
+            col_map[c] = "kepid"
+        elif cl in ("dist", "d"):
+            col_map[c] = "sy_dist"
+        elif cl == "teff":
+            col_map[c] = "st_teff"
+        elif cl in ("logg", "log_g"):
+            col_map[c] = "st_logg"
+        elif cl in ("rad", "rstar", "r_star"):
+            col_map[c] = "st_rad"
+    df = df.rename(columns=col_map)
+
+    df = df.dropna(subset=["kepid", "sy_dist"])
+    df["kepid"] = df["kepid"].astype(int)
+    df["sy_dist"] = pd.to_numeric(df["sy_dist"], errors="coerce")
+    df = df.dropna(subset=["sy_dist"]).sort_values("sy_dist").reset_index(drop=True)
+
+    print(f"  {len(df):,} estrellas solares encontradas en Berger+2020")
+    return df
+
+
+def get_all_confirmed_kepids() -> pd.DataFrame:
+    """KIC IDs de planetas Kepler confirmados con parámetros estelares solares."""
+    print("  Consultando NASA Exoplanet Archive (planetas confirmados)...")
+    sql = f"""
+        SELECT kepid, koi_steff, koi_slogg, koi_period, koi_time0bk, koi_duration
+        FROM cumulative
+        WHERE koi_disposition = 'CONFIRMED'
+          AND koi_steff BETWEEN {TEFF_MIN} AND {TEFF_MAX}
+          AND koi_slogg BETWEEN {LOGG_MIN} AND {LOGG_MAX}
+    """
+    df = _nea_query(sql)
+    df = df.drop_duplicates(subset=["kepid"]).reset_index(drop=True)
+    df["kepid"] = df["kepid"].astype(int)
+    print(f"  {len(df)} estrellas con planeta confirmado (tipo solar)")
+    return df
+
+
+def get_all_koi_kepids() -> set:
+    """Todos los KIC IDs que aparecen en la lista KOI (cualquier disposición)."""
+    df = _nea_query("SELECT kepid FROM cumulative")
+    return set(df["kepid"].dropna().astype(int).tolist())
+
+
+def build_positives(confirmed: pd.DataFrame, berger: pd.DataFrame, n: int = 100) -> pd.DataFrame:
+    """
+    Une planetas confirmados con distancias Gaia.
+    Toma las n estrellas más cercanas.
+    """
+    merged = confirmed.merge(berger[["kepid", "sy_dist"]], on="kepid", how="inner")
+    merged = merged.sort_values("sy_dist").head(n).reset_index(drop=True)
+    merged["label"] = 1
+    return merged
+
+
+def build_negatives(berger: pd.DataFrame, exclude_kepids: set, n: int = 100) -> pd.DataFrame:
+    """
+    Estrellas Kepler sin ningún KOI conocido, tipo solar, más cercanas.
+    """
+    df = berger[~berger["kepid"].isin(exclude_kepids)].copy()
+    df = df.sort_values("sy_dist").head(n).reset_index(drop=True)
+    df["label"] = 0
+    return df
+
+
+def download_catalog() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Punto de entrada principal. Descarga y guarda catálogos de positivos y negativos.
+    Retorna (positives_df, negatives_df).
+    """
+    os.makedirs(RAW_DIR, exist_ok=True)
+    pos_path = os.path.join(RAW_DIR, "labels_positive.csv")
+    neg_path = os.path.join(RAW_DIR, "labels_negative.csv")
+
+    if os.path.exists(pos_path) and os.path.exists(neg_path):
+        print("Catálogos ya en disco, cargando...")
+        return pd.read_csv(pos_path), pd.read_csv(neg_path)
+
+    # Catálogo de distancias Gaia para estrellas Kepler tipo solar
+    berger = get_kepler_distances_berger()
+
+    # Planetas confirmados (cumulative)
+    print("\nBuscando positivos (planetas confirmados + tipo solar)...")
+    confirmed = get_all_confirmed_kepids()
+
+    # Todos los KOIs para excluirlos de negativos
+    print("\nObteniendo lista completa de KOIs...")
+    all_koi_ids = get_all_koi_kepids()
+
+    print("\nCruzando con distancias Gaia y seleccionando 100 más cercanos...")
+    positives = build_positives(confirmed, berger, n=100)
+    negatives = build_negatives(berger, exclude_kepids=all_koi_ids, n=100)
+
+    positives.to_csv(pos_path, index=False)
+    negatives.to_csv(neg_path, index=False)
+
+    return positives, negatives
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("NewWorlds — Descarga de catálogos")
+    print("Filtro: Teff 5300-6300 K | logg 4.0-4.5 | 100 más cercanas")
+    print("=" * 60)
+
+    pos, neg = download_catalog()
+
+    print(f"\n{'='*60}")
+    print(f"Positivos (con planeta): {len(pos)} estrellas")
+    if "sy_dist" in pos.columns:
+        print(f"  Distancia: {pos.sy_dist.min():.1f} – {pos.sy_dist.max():.1f} pc")
+    cols_pos = [c for c in ["kepid", "sy_dist", "koi_steff", "koi_slogg"] if c in pos.columns]
+    print(pos[cols_pos].head(10).to_string(index=False))
+
+    print(f"\nNegativos (sin planeta): {len(neg)} estrellas")
+    if "sy_dist" in neg.columns:
+        print(f"  Distancia: {neg.sy_dist.min():.1f} – {neg.sy_dist.max():.1f} pc")
+    cols_neg = [c for c in ["kepid", "sy_dist", "st_teff", "st_logg"] if c in neg.columns]
+    print(neg[cols_neg].head(10).to_string(index=False))

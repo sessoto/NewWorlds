@@ -1,5 +1,40 @@
-node_modules/
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg
+*.egg-info/
 dist/
+build/
+.eggs/
 .env
-.env.*
-!.env.example
+.venv
+venv/
+env/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Datos astronómicos (archivos pesados, no commitear)
+data/raw/
+data/processed/
+*.fits
+*.fit
+
+# Modelos entrenados
+models/
+*.pth
+*.pt
+*.ckpt
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
