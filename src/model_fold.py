@@ -12,7 +12,7 @@ import torch.nn as nn
 
 
 class FoldedTransitClassifier(nn.Module):
-    def __init__(self, hidden_size: int = 32):
+    def __init__(self, hidden_size: int = 32, dropout: float = 0.3):
         super().__init__()
         # Conv1D espera (batch, channels, seq_len)
         self.conv = nn.Sequential(
@@ -31,7 +31,7 @@ class FoldedTransitClassifier(nn.Module):
             bidirectional=True,
         )
         self.classifier = nn.Sequential(
-            nn.Dropout(0.3),
+            nn.Dropout(dropout),
             nn.Linear(hidden_size * 2, 1),
         )
 

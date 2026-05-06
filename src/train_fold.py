@@ -5,6 +5,7 @@ Usa el modelo Conv1D+BiLSTM y la augmentation suave de dataset_fold.
 
 import os
 import sys
+import json
 import torch
 import torch.nn as nn
 import numpy as np
@@ -122,6 +123,11 @@ def train(epochs: int = 50, batch_size: int = 16, lr: float = 1e-3,
                                 target_names=["sin planeta", "con planeta"], zero_division=0))
 
     _plot_history(history)
+
+    # Persistir history para el dashboard
+    with open(os.path.join(MODELS_DIR, "history_fold.json"), "w") as f:
+        json.dump({**history, "best_auc": best_auc, "test_auc": test_auc}, f, indent=2)
+
     return model, history
 
 
