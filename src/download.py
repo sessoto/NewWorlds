@@ -5,6 +5,7 @@ las 100 más cercanas a la Tierra usando distancias Gaia (Berger+2020).
 """
 
 import os
+import argparse
 from io import StringIO
 import requests
 import pandas as pd
@@ -113,9 +114,10 @@ def build_negatives(berger: pd.DataFrame, exclude_kepids: set, n: int = 100) -> 
     return df
 
 
-def download_catalog() -> tuple[pd.DataFrame, pd.DataFrame]:
+def download_catalog(n: int = 100) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Punto de entrada principal. Descarga y guarda catálogos de positivos y negativos.
+    Si los archivos en disco ya tienen >= n estrellas, los carga directamente.
     Retorna (positives_df, negatives_df).
     """
     os.makedirs(RAW_DIR, exist_ok=True)
@@ -123,8 +125,13 @@ def download_catalog() -> tuple[pd.DataFrame, pd.DataFrame]:
     neg_path = os.path.join(RAW_DIR, "labels_negative.csv")
 
     if os.path.exists(pos_path) and os.path.exists(neg_path):
-        print("Catálogos ya en disco, cargando...")
-        return pd.read_csv(pos_path), pd.read_csv(neg_path)
+        pos_disk = pd.read_csv(pos_path)
+        neg_disk = pd.read_csv(neg_path)
+        if len(pos_disk) >= n and len(neg_disk) >= n:
+            print(f"Catálogos ya en disco ({len(pos_disk)} pos, {len(neg_disk)} neg), cargando...")
+            return pos_disk, neg_disk
+        print(f"Catálogos en disco tienen {len(pos_disk)}/{len(neg_disk)} estrellas; "
+              f"se necesitan {n}. Regenerando...")
 
     # Catálogo de distancias Gaia para estrellas Kepler tipo solar
     berger = get_kepler_distances_berger()
@@ -137,9 +144,9 @@ def download_catalog() -> tuple[pd.DataFrame, pd.DataFrame]:
     print("\nObteniendo lista completa de KOIs...")
     all_koi_ids = get_all_koi_kepids()
 
-    print("\nCruzando con distancias Gaia y seleccionando 100 más cercanos...")
-    positives = build_positives(confirmed, berger, n=100)
-    negatives = build_negatives(berger, exclude_kepids=all_koi_ids, n=100)
+    print(f"\nCruzando con distancias Gaia y seleccionando {n} más cercanos...")
+    positives = build_positives(confirmed, berger, n=n)
+    negatives = build_negatives(berger, exclude_kepids=all_koi_ids, n=n)
 
     positives.to_csv(pos_path, index=False)
     negatives.to_csv(neg_path, index=False)
@@ -148,12 +155,17 @@ def download_catalog() -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Descarga catálogos Kepler para NewWorlds")
+    parser.add_argument("--n", type=int, default=100,
+                        help="Número de estrellas por clase (default: 100)")
+    args = parser.parse_args()
+
     print("=" * 60)
     print("NewWorlds — Descarga de catálogos")
-    print("Filtro: Teff 5300-6300 K | logg 4.0-4.5 | 100 más cercanas")
+    print(f"Filtro: Teff 5300-6300 K | logg 4.0-4.5 | {args.n} más cercanas")
     print("=" * 60)
 
-    pos, neg = download_catalog()
+    pos, neg = download_catalog(n=args.n)
 
     print(f"\n{'='*60}")
     print(f"Positivos (con planeta): {len(pos)} estrellas")

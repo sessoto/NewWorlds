@@ -24,6 +24,13 @@ python src/train_fold.py      # entrena FoldedTransitClassifier → models/best_
 python src/predict.py         # inferencia → results/predictions.png
 ```
 
+**Pipeline B — búsqueda de hiperparámetros con k-fold CV** (opcional, produce `best_model_cv.pth`):
+```
+python src/train_cv.py                        # 20 configs × 5 folds (por defecto)
+python src/train_cv.py --n_iter 30 --n_folds 5
+```
+Separa un test set fijo (15%) antes de cualquier CV, prueba configuraciones aleatorias del espacio `{lr, hidden_size, dropout, weight_decay}`, reentrena la mejor sobre train+val completo. Guarda `models/best_model_cv.pth`, `models/cv_results.json` y `models/cv_search.png`.
+
 `dataset.py` y `dataset_fold.py` son módulos de librería (sin `__main__`) — son importados por los scripts de entrenamiento.
 
 **CLI de inferencia** — soporta Kepler y TESS:
@@ -76,8 +83,8 @@ Replica el preprocesamiento del Pipeline B online para cada estrella: `lk.search
 
 ### Dashboard (`dashboard/`)
 
-Streamlit con cuatro páginas, cada una con radio-button en el sidebar para alternar entre Approach A y B:
-- **`app.py`** — estado del dataset y métricas de modelos entrenados (lee `models/history.json` y `history_fold.json`).
+Streamlit (`streamlit` + `plotly`) con cuatro páginas. El `app.py` muestra cuatro columnas: Dataset, Approach A (raw), Approach B (folded) y Approach B-CV.
+- **`app.py`** — estado del dataset y métricas de los tres modelos entrenados (lee `history.json`, `history_fold.json` y `cv_results.json`).
 - **`pages/1_Curvas.py`** — loss y AUC-ROC por época.
 - **`pages/2_Evaluacion.py`** — confusion matrix, ROC, PR, distribución de probabilidades con slider de umbral. Reconstruye el split de test exacto vía `build_datasets(random_state=42)`.
 - **`pages/3_Inspeccion.py`** — predicción por curva con filtros TP/TN/FP/FN y ordenamiento por probabilidad o ambigüedad; muestra la curva de luz junto a la predicción.

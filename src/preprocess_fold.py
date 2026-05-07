@@ -21,8 +21,7 @@ RAW_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "raw")
 
 N_BINS = 200
 BLS_PERIOD_MIN = 0.5    # días
-BLS_PERIOD_MAX = 30.0   # días
-BLS_PERIOD_STEP = 0.05  # días
+BLS_PERIOD_MAX = 300.0  # días (extendido para capturar órbitas largas)
 
 
 def normalize_robust(flux: np.ndarray) -> np.ndarray:
@@ -55,19 +54,57 @@ def fold_to_bins(time: np.ndarray, flux: np.ndarray, period: float,
                 return None
             x = np.arange(len(binned_flux))
             binned_flux = np.interp(x, x[valid], binned_flux[valid]).astype(np.float32)
+        # lightkurve no garantiza exactamente n_bins — resamplear si es necesario
+        if len(binned_flux) != n_bins:
+            x_old = np.linspace(0, 1, len(binned_flux))
+            x_new = np.linspace(0, 1, n_bins)
+            binned_flux = np.interp(x_new, x_old, binned_flux).astype(np.float32)
         return binned_flux
     except Exception as e:
         print(f"    Error fold/bin: {e}")
         return None
 
 
+def _bls_period_grid() -> np.ndarray:
+    """Grid escalonado: paso fino en períodos cortos, grueso en largos."""
+    return np.concatenate([
+        np.arange(0.5,   5.0,   0.02),  # 225 pts — muy fino (tránsitos rápidos)
+        np.arange(5.0,   50.0,  0.1),   # 450 pts — medio
+        np.arange(50.0,  300.0, 1.0),   # 250 pts — grueso (órbitas largas)
+    ])
+
+
 def find_bls_period(time: np.ndarray, flux: np.ndarray) -> float | None:
     """Corre BLS y retorna el período de máxima potencia, o None si falla."""
     try:
         lc = lk.LightCurve(time=time, flux=flux)
-        period_grid = np.arange(BLS_PERIOD_MIN, BLS_PERIOD_MAX, BLS_PERIOD_STEP)
-        pg = lc.to_periodogram(method="bls", period=period_grid)
+        pg = lc.to_periodogram(method="bls", period=_bls_period_grid())
         return float(pg.period_at_max_power.value)
+    except Exception as e:
+        print(f"    Error BLS: {e}")
+        return None
+
+
+def find_bls_periods(time: np.ndarray, flux: np.ndarray,
+                     n_peaks: int = 5) -> list[float] | None:
+    """
+    Corre BLS una sola vez y retorna los top n_peaks períodos candidatos
+    (picos locales ordenados por potencia). Usar en inferencia para
+    intentar múltiples períodos y quedarse con la mayor probabilidad.
+    """
+    from scipy.signal import find_peaks as _find_peaks
+    try:
+        lc = lk.LightCurve(time=time, flux=flux)
+        pg = lc.to_periodogram(method="bls", period=_bls_period_grid())
+        power = pg.power.value
+        periods = pg.period.value
+
+        peaks, _ = _find_peaks(power, distance=10)
+        if len(peaks) == 0:
+            return [float(pg.period_at_max_power.value)]
+
+        top = peaks[np.argsort(power[peaks])[::-1][:n_peaks]]
+        return [float(periods[i]) for i in top]
     except Exception as e:
         print(f"    Error BLS: {e}")
         return None

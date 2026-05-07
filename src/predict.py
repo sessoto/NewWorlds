@@ -11,6 +11,7 @@ Uso:
 
 import os
 import sys
+import json
 import argparse
 import warnings
 import numpy as np
@@ -25,10 +26,11 @@ warnings.filterwarnings("ignore")
 
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier
-from preprocess_fold import normalize_robust, fold_to_bins, find_bls_period
+from preprocess_fold import normalize_robust, fold_to_bins, find_bls_period, find_bls_periods
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
-MODEL_PATH = os.path.join(MODELS_DIR, "best_model_fold.pth")
+MODEL_PATH = os.path.join(MODELS_DIR, "best_model_cv.pth")
+MODEL_PATH_FALLBACK = os.path.join(MODELS_DIR, "best_model_fold.pth")
 RESULTS_DIR = os.path.join(os.path.dirname(__file__), "..", "results")
 N_BINS = 200
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -45,13 +47,25 @@ DEMO_STARS = [
 
 
 def load_model() -> FoldedTransitClassifier:
-    if not os.path.exists(MODEL_PATH):
+    cv_results_path = os.path.join(MODELS_DIR, "cv_results.json")
+    if os.path.exists(MODEL_PATH) and os.path.exists(cv_results_path):
+        with open(cv_results_path) as f:
+            cv = json.load(f)
+        cfg = cv.get("best_config", {})
+        hidden_size = cfg.get("hidden_size", 32)
+        dropout = cfg.get("dropout", 0.3)
+        print(f"Usando best_model_cv.pth (hidden={hidden_size}, dropout={dropout})")
+        model = FoldedTransitClassifier(hidden_size=hidden_size, dropout=dropout).to(DEVICE)
+        model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE))
+    elif os.path.exists(MODEL_PATH_FALLBACK):
+        print("Usando best_model_fold.pth (fallback)")
+        model = FoldedTransitClassifier().to(DEVICE)
+        model.load_state_dict(torch.load(MODEL_PATH_FALLBACK, map_location=DEVICE))
+    else:
         raise FileNotFoundError(
-            f"Modelo no encontrado: {MODEL_PATH}\n"
-            "Ejecuta primero: python src/train_fold.py"
+            f"No se encontró ningún modelo en {MODELS_DIR}\n"
+            "Ejecuta primero: python src/train_cv.py  (o src/train_fold.py)"
         )
-    model = FoldedTransitClassifier().to(DEVICE)
-    model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE))
     model.eval()
     return model
 
@@ -131,23 +145,33 @@ def analyze_star(name: str, star_id: str, mission: str,
     time, flux = lc_data
     print(f"        {len(flux):,} puntos | tiempo: {time[0]:.1f} – {time[-1]:.1f} días")
 
-    print("  [2/3] Corriendo BLS para encontrar período...")
-    period = find_bls_period(time, flux)
-    if period is None:
+    print("  [2/3] Corriendo BLS (top-5 períodos candidatos)...")
+    periods = find_bls_periods(time, flux, n_peaks=5)
+    if periods is None:
         print("  FALLÓ: BLS no encontró período.")
         result["status"] = "bls_failed"
         return result, None
-    print(f"        Período candidato: {period:.4f} días")
-    result["period"] = period
+    print(f"        Candidatos: {[f'{p:.3f}d' for p in periods]}")
 
-    folded = fold_to_bins(time, flux, period=period, n_bins=N_BINS)
-    if folded is None:
+    print("  [3/3] Clasificando con el modelo...")
+    best_prob, best_period, best_folded = 0.0, None, None
+    for p in periods:
+        folded = fold_to_bins(time, flux, period=p, n_bins=N_BINS)
+        if folded is None:
+            continue
+        prob = predict_star(model, folded)
+        if prob > best_prob:
+            best_prob, best_period, best_folded = prob, p, folded
+
+    if best_period is None:
         print("  FALLÓ: no se pudo plegar la curva.")
         result["status"] = "fold_failed"
         return result, None
 
-    print("  [3/3] Clasificando con el modelo...")
-    prob = predict_star(model, folded)
+    print(f"        Mejor período: {best_period:.4f} días | prob={best_prob:.3f}")
+    result["period"] = best_period
+    folded = best_folded
+    prob = best_prob
     result["prob"] = prob
 
     verdict = "CON PLANETA" if prob >= 0.5 else "SIN PLANETA"
