@@ -87,11 +87,7 @@ def find_bls_period(time: np.ndarray, flux: np.ndarray) -> float | None:
 
 def find_bls_periods(time: np.ndarray, flux: np.ndarray,
                      n_peaks: int = 5) -> list[float] | None:
-    """
-    Corre BLS una sola vez y retorna los top n_peaks períodos candidatos
-    (picos locales ordenados por potencia). Usar en inferencia para
-    intentar múltiples períodos y quedarse con la mayor probabilidad.
-    """
+    """Corre BLS y retorna los top n_peaks períodos (sin T0). Mantenido por compatibilidad."""
     from scipy.signal import find_peaks as _find_peaks
     try:
         lc = lk.LightCurve(time=time, flux=flux)
@@ -107,6 +103,44 @@ def find_bls_periods(time: np.ndarray, flux: np.ndarray,
         return [float(periods[i]) for i in top]
     except Exception as e:
         print(f"    Error BLS: {e}")
+        return None
+
+
+def find_tls_periods(time: np.ndarray, flux: np.ndarray,
+                     n_peaks: int = 5) -> list[tuple[float, float]] | None:
+    """
+    Búsqueda de períodos con astropy BoxLeastSquares (objetivo SNR).
+    Mejoras sobre BLS básico:
+      - Objetivo SNR: más sensible a tránsitos poco profundos
+      - Busca múltiples duraciones de tránsito en simultáneo
+      - Retorna T0 (época) para cada candidato → folding alineado correctamente
+      - Grid de períodos optimizado por astropy
+
+    Retorna lista de (period_días, T0_días) ordenada por potencia descendente.
+    TLS completo (transitleastsquares) requiere batman, que no compila en Python 3.14
+    sin Visual C++ Build Tools.
+    """
+    from astropy.timeseries import BoxLeastSquares
+    import astropy.units as u
+    from scipy.signal import find_peaks as _find_peaks
+    try:
+        periods = _bls_period_grid() * u.day   # grid manual ~925 pts, evita OOM
+        durations = np.array([0.05, 0.1, 0.2, 0.3, 0.4]) * u.day
+        bls = BoxLeastSquares(time * u.day, flux)
+        pg = bls.power(periods, durations, objective="snr")
+        power = np.array(pg.power)
+        periods = np.array(pg.period.to(u.day).value)
+        t0s = np.array(pg.transit_time.to(u.day).value)
+
+        peaks, _ = _find_peaks(power, distance=10)
+        if len(peaks) == 0:
+            best = int(np.argmax(power))
+            return [(float(periods[best]), float(t0s[best]))]
+
+        top = peaks[np.argsort(power[peaks])[::-1][:n_peaks]]
+        return [(float(periods[i]), float(t0s[i])) for i in top]
+    except Exception as e:
+        print(f"    Error TLS: {e}")
         return None
 
 

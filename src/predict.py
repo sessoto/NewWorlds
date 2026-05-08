@@ -26,7 +26,7 @@ warnings.filterwarnings("ignore")
 
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier
-from preprocess_fold import normalize_robust, fold_to_bins, find_bls_period, find_bls_periods
+from preprocess_fold import normalize_robust, fold_to_bins, find_tls_periods
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
 MODEL_PATH = os.path.join(MODELS_DIR, "best_model_cv.pth")
@@ -145,23 +145,23 @@ def analyze_star(name: str, star_id: str, mission: str,
     time, flux = lc_data
     print(f"        {len(flux):,} puntos | tiempo: {time[0]:.1f} – {time[-1]:.1f} días")
 
-    print("  [2/3] Corriendo BLS (top-5 períodos candidatos)...")
-    periods = find_bls_periods(time, flux, n_peaks=5)
-    if periods is None:
-        print("  FALLÓ: BLS no encontró período.")
+    print("  [2/3] Buscando período (SNR-BLS, top-5 candidatos)...")
+    candidates = find_tls_periods(time, flux, n_peaks=5)
+    if candidates is None:
+        print("  FALLÓ: búsqueda de período falló.")
         result["status"] = "bls_failed"
         return result, None
-    print(f"        Candidatos: {[f'{p:.3f}d' for p in periods]}")
+    print(f"        Candidatos: {[f'{p:.3f}d' for p, _ in candidates]}")
 
     print("  [3/3] Clasificando con el modelo...")
     best_prob, best_period, best_folded = 0.0, None, None
-    for p in periods:
-        folded = fold_to_bins(time, flux, period=p, n_bins=N_BINS)
+    for period, t0 in candidates:
+        folded = fold_to_bins(time, flux, period=period, epoch_time=t0, n_bins=N_BINS)
         if folded is None:
             continue
         prob = predict_star(model, folded)
         if prob > best_prob:
-            best_prob, best_period, best_folded = prob, p, folded
+            best_prob, best_period, best_folded = prob, period, folded
 
     if best_period is None:
         print("  FALLÓ: no se pudo plegar la curva.")
