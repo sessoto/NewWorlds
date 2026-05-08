@@ -144,40 +144,62 @@ def find_tls_periods(time: np.ndarray, flux: np.ndarray,
         return None
 
 
-def process_positives(pos_catalog: pd.DataFrame):
-    """Pliega cada CSV positivo usando koi_period y koi_time0bk del catálogo."""
-    print("Procesando positivos (con planeta)...")
-    pos_lookup = pos_catalog.set_index("kepid").to_dict("index")
-
+def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False):
+    """
+    Pliega cada CSV positivo.
+    use_bls=False (default): usa koi_period/koi_time0bk del catálogo NEA.
+    use_bls=True: usa BLS igual que los negativos — hace que el training
+                  refleje exactamente el escenario de inferencia.
+    """
+    mode_str = "BLS (modo inferencia)" if use_bls else "efemeris del catálogo"
+    print(f"Procesando positivos (con planeta) — {mode_str}...")
     files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label1.csv")]
     ok, fail = 0, 0
-    for fname in tqdm(files, desc="positivos"):
-        kepid = int(fname.replace("KIC_", "").replace("_label1.csv", ""))
-        out_path = os.path.join(FOLDED_DIR, fname)
-        if os.path.exists(out_path):
+
+    if use_bls:
+        for fname in tqdm(files, desc="positivos (BLS)"):
+            out_path = os.path.join(FOLDED_DIR, fname)
+            if os.path.exists(out_path):
+                ok += 1
+                continue
+            df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+            time = df["time"].values.astype(np.float64)
+            flux = normalize_robust(df["flux"].values.astype(np.float64))
+            period = find_bls_period(time, flux)
+            if period is None:
+                fail += 1
+                continue
+            binned = fold_to_bins(time, flux, period=period, epoch_time=None)
+            if binned is None:
+                fail += 1
+                continue
+            phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+            pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
             ok += 1
-            continue
-
-        meta = pos_lookup.get(kepid)
-        if meta is None or pd.isna(meta.get("koi_period")):
-            fail += 1
-            continue
-
-        df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
-        time = df["time"].values.astype(np.float64)
-        flux = normalize_robust(df["flux"].values.astype(np.float64))
-
-        period = float(meta["koi_period"])
-        t0 = float(meta["koi_time0bk"]) if not pd.isna(meta.get("koi_time0bk")) else None
-
-        binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
-        if binned is None:
-            fail += 1
-            continue
-
-        phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
-        pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
-        ok += 1
+    else:
+        pos_lookup = pos_catalog.set_index("kepid").to_dict("index")
+        for fname in tqdm(files, desc="positivos (catálogo)"):
+            kepid = int(fname.replace("KIC_", "").replace("_label1.csv", ""))
+            out_path = os.path.join(FOLDED_DIR, fname)
+            if os.path.exists(out_path):
+                ok += 1
+                continue
+            meta = pos_lookup.get(kepid)
+            if meta is None or pd.isna(meta.get("koi_period")):
+                fail += 1
+                continue
+            df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+            time = df["time"].values.astype(np.float64)
+            flux = normalize_robust(df["flux"].values.astype(np.float64))
+            period = float(meta["koi_period"])
+            t0 = float(meta["koi_time0bk"]) if not pd.isna(meta.get("koi_time0bk")) else None
+            binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
+            if binned is None:
+                fail += 1
+                continue
+            phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+            pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
+            ok += 1
 
     print(f"  Positivos OK: {ok} | Fallaron: {fail}")
 
@@ -233,6 +255,15 @@ def load_folded_index() -> pd.DataFrame:
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--mode", choices=["catalog", "bls"], default="catalog",
+        help="'catalog': pliega positivos con efemeris NEA (default). "
+             "'bls': pliega positivos con BLS — training refleja inferencia real.",
+    )
+    args = parser.parse_args()
+
     pos_csv = os.path.join(RAW_DIR, "labels_positive.csv")
     if not os.path.exists(pos_csv):
         print("ERROR: Falta labels_positive.csv en data/raw/. Ejecuta primero src/download.py.")
@@ -244,7 +275,7 @@ if __name__ == "__main__":
     os.makedirs(FOLDED_DIR, exist_ok=True)
     pos_df = pd.read_csv(pos_csv)
 
-    process_positives(pos_df)
+    process_positives(pos_df, use_bls=(args.mode == "bls"))
     process_negatives()
 
     index = load_folded_index()
