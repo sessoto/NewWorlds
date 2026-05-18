@@ -126,11 +126,18 @@ def get_predictions(variant_key: str):
         return None, None, status
     all_logits, all_labels = [], []
     with torch.no_grad():
-        for x, y in test_loader:
-            x = x.to(DEVICE)
-            logits = model(x).cpu().numpy()
-            all_logits.extend(np.atleast_1d(logits).tolist())
-            all_labels.extend(y.numpy().tolist())
+        if variant_key == "A":
+            for x, y in test_loader:
+                x = x.to(DEVICE)
+                logits = model(x).cpu().numpy()
+                all_logits.extend(np.atleast_1d(logits).tolist())
+                all_labels.extend(y.numpy().tolist())
+        else:
+            for x, y, sf in test_loader:
+                x, sf = x.to(DEVICE), sf.to(DEVICE)
+                logits = model(x, sf).cpu().numpy()
+                all_logits.extend(np.atleast_1d(logits).tolist())
+                all_labels.extend(y.numpy().tolist())
     probs = 1.0 / (1.0 + np.exp(-np.array(all_logits, dtype=np.float64)))
     return probs, np.array(all_labels), "ok"
 

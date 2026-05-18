@@ -17,6 +17,7 @@ import sys
 import json
 import random
 import argparse
+import time
 import numpy as np
 import torch
 import torch.nn as nn
@@ -89,10 +90,10 @@ def train_model(train_records: list, val_records: list, config: dict,
 
     for epoch in range(1, EPOCHS + 1):
         model.train()
-        for x, y in train_loader:
-            x, y = x.to(DEVICE), y.to(DEVICE)
+        for x, y, sf in train_loader:
+            x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
             optimizer.zero_grad()
-            loss = criterion_train(model(x), y)
+            loss = criterion_train(model(x, sf), y)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -101,9 +102,9 @@ def train_model(train_records: list, val_records: list, config: dict,
         all_logits, all_labels = [], []
         val_loss = 0.0
         with torch.no_grad():
-            for x, y in val_loader:
-                x, y = x.to(DEVICE), y.to(DEVICE)
-                logits = model(x)
+            for x, y, sf in val_loader:
+                x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
+                logits = model(x, sf)
                 val_loss += criterion_eval(logits, y).item()
                 all_logits.extend(logits.cpu().numpy())
                 all_labels.extend(y.cpu().numpy())
@@ -152,9 +153,9 @@ def evaluate_test(model: nn.Module, test_records: list) -> tuple[float, np.ndarr
     test_loader = _make_loader(test_records, augment=False)
     model.eval()
     all_logits, all_labels = [], []
-    for x, y in test_loader:
-        x, y = x.to(DEVICE), y.to(DEVICE)
-        all_logits.extend(model(x).cpu().numpy())
+    for x, y, sf in test_loader:
+        x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
+        all_logits.extend(model(x, sf).cpu().numpy())
         all_labels.extend(y.cpu().numpy())
     probs = 1.0 / (1.0 + np.exp(-np.array(all_logits)))
     auc = roc_auc_score(all_labels, probs)
@@ -204,9 +205,17 @@ def main(n_iter: int = 20, n_folds: int = 5):
     print("=" * 60)
 
     cv_results = []
+    search_start = time.time()
     for i in range(n_iter):
         config = sample_config(seed=i * 7 + 13)
-        print(f"\nConfig {i+1:2d}/{n_iter}: lr={config['lr']} | hidden={config['hidden_size']} "
+        elapsed = time.time() - search_start
+        pct = (i / n_iter) * 100
+        eta_str = ""
+        if i > 0:
+            eta = elapsed / i * (n_iter - i)
+            eta_str = f" | ETA {eta/60:.1f} min"
+        print(f"\n[{pct:5.1f}%{eta_str}] Config {i+1:2d}/{n_iter}: "
+              f"lr={config['lr']} | hidden={config['hidden_size']} "
               f"| dropout={config['dropout']} | wd={config['weight_decay']}")
 
         mean_auc, fold_aucs = evaluate_config(train_val_rec, train_val_lab, config, n_folds)
@@ -250,6 +259,9 @@ def main(n_iter: int = 20, n_folds: int = 5):
 
     save_results_plot(cv_results)
     print("Gráfico guardado en models/cv_search.png")
+
+    total = time.time() - search_start
+    print(f"\nTiempo total: {total/60:.1f} min")
 
 
 if __name__ == "__main__":

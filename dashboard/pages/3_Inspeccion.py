@@ -120,8 +120,13 @@ def read_curve(record):
 
 @torch.no_grad()
 def predict_one(record):
-    _, _, x = read_curve(record)
-    logit = model(x).item()
+    _, flux_arr, x = read_curve(record)
+    if mode == "folded":
+        from dataset_fold import _transit_width_fraction
+        sf = torch.tensor([_transit_width_fraction(flux_arr)], dtype=torch.float32).to(DEVICE)
+        logit = model(x, sf).item()
+    else:
+        logit = model(x).item()
     return 1.0 / (1.0 + np.exp(-logit))
 
 

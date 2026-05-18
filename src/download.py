@@ -93,6 +93,30 @@ def get_all_koi_kepids() -> set:
     return set(df["kepid"].dropna().astype(int).tolist())
 
 
+def get_kepler_eb_kepids() -> set:
+    """KIC IDs del catálogo de binarias eclipsantes Kepler (Slawson+2011, J/AJ/142/160).
+    2,177 sistemas. Retorna conjunto vacío si la consulta falla (no bloquea el pipeline)."""
+    try:
+        from astroquery.vizier import Vizier
+        print("  Consultando catálogo EB Kepler (Slawson+2011, J/AJ/142/160)...")
+        v = Vizier(row_limit=-1)
+        result = v.query_constraints(catalog="J/AJ/142/160")
+        if not result or len(result) == 0:
+            print("  Advertencia: catálogo EB vacío, continuando sin filtro EB.")
+            return set()
+        df = result[0].to_pandas()
+        kic_col = next((c for c in df.columns if c.lower() in ("kic", "kepid", "kid")), None)
+        if kic_col is None:
+            print("  Advertencia: columna KIC no encontrada en catálogo EB.")
+            return set()
+        eb_ids = set(df[kic_col].dropna().astype(int).tolist())
+        print(f"  {len(eb_ids):,} binarias eclipsantes en Slawson+2011")
+        return eb_ids
+    except Exception as e:
+        print(f"  Advertencia: error consultando catálogo EB ({e}), continuando sin filtro.")
+        return set()
+
+
 def build_positives(confirmed: pd.DataFrame, berger: pd.DataFrame, n: int = 100) -> pd.DataFrame:
     """
     Une planetas confirmados con distancias Gaia.
@@ -144,9 +168,12 @@ def download_catalog(n: int = 100) -> tuple[pd.DataFrame, pd.DataFrame]:
     print("\nObteniendo lista completa de KOIs...")
     all_koi_ids = get_all_koi_kepids()
 
+    print("\nObteniendo catálogo de binarias eclipsantes para excluir de negativos...")
+    eb_ids = get_kepler_eb_kepids()
+
     print(f"\nCruzando con distancias Gaia y seleccionando {n} más cercanos...")
     positives = build_positives(confirmed, berger, n=n)
-    negatives = build_negatives(berger, exclude_kepids=all_koi_ids, n=n)
+    negatives = build_negatives(berger, exclude_kepids=all_koi_ids | eb_ids, n=n)
 
     positives.to_csv(pos_path, index=False)
     negatives.to_csv(neg_path, index=False)

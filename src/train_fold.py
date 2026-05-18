@@ -27,10 +27,10 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 def train_epoch(model, loader, optimizer, criterion):
     model.train()
     total_loss = 0.0
-    for x, y in tqdm(loader, desc="  train", leave=False):
-        x, y = x.to(DEVICE), y.to(DEVICE)
+    for x, y, sf in tqdm(loader, desc="  train", leave=False):
+        x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
         optimizer.zero_grad()
-        logits = model(x)
+        logits = model(x, sf)
         loss = criterion(logits, y)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -43,9 +43,9 @@ def train_epoch(model, loader, optimizer, criterion):
 def evaluate(model, loader, criterion):
     model.eval()
     all_logits, all_labels, total_loss = [], [], 0.0
-    for x, y in loader:
-        x, y = x.to(DEVICE), y.to(DEVICE)
-        logits = model(x)
+    for x, y, sf in loader:
+        x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
+        logits = model(x, sf)
         total_loss += criterion(logits, y).item()
         all_logits.extend(logits.cpu().numpy())
         all_labels.extend(y.cpu().numpy())

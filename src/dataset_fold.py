@@ -15,6 +15,17 @@ FOLDED_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "folded")
 SEQ_LEN = 200  # n_bins en preprocess_fold.py
 
 
+def _transit_width_fraction(flux: np.ndarray) -> float:
+    """Fracción de bins por debajo de la mitad de la profundidad del tránsito.
+    Bajo (~0.005–0.05) = tránsito angosto (planeta). Alto (~0.07–0.30) = señal ancha (EB o variable)."""
+    median = float(np.median(flux))
+    depth = median - float(np.min(flux))
+    if depth < 0.3:
+        return 0.0
+    threshold = median - depth / 2.0
+    return float(np.mean(flux < threshold))
+
+
 class FoldedTransitDataset(Dataset):
     def __init__(self, records: list[dict], augment: bool = False):
         self.records = records
@@ -39,9 +50,12 @@ class FoldedTransitDataset(Dataset):
         if self.augment:
             flux = self._augment(flux)
 
+        shape_feat = _transit_width_fraction(flux)
+
         x = torch.tensor(flux).unsqueeze(-1)          # (SEQ_LEN, 1)
         y = torch.tensor(record["label"], dtype=torch.float32)
-        return x, y
+        sf = torch.tensor(shape_feat, dtype=torch.float32)
+        return x, y, sf
 
     def _augment(self, flux: np.ndarray) -> np.ndarray:
         # Ruido pequeño (las curvas plegadas ya tienen señal limpia)
@@ -69,8 +83,8 @@ def build_datasets(index_df: pd.DataFrame, val_size: float = 0.15, test_size: fl
 
 
 def collate_fn(batch):
-    xs, ys = zip(*batch)
-    return torch.stack(xs), torch.stack(ys)
+    xs, ys, sfs = zip(*batch)
+    return torch.stack(xs), torch.stack(ys), torch.stack(sfs)
 
 
 def make_loaders(train_ds, val_ds, test_ds, batch_size: int = 16):

@@ -30,12 +30,13 @@ class FoldedTransitClassifier(nn.Module):
             batch_first=True,
             bidirectional=True,
         )
+        # +1 para shape_feat (bottom_range_fraction)
         self.classifier = nn.Sequential(
             nn.Dropout(dropout),
-            nn.Linear(hidden_size * 2, 1),
+            nn.Linear(hidden_size * 2 + 1, 1),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, shape_feat: torch.Tensor) -> torch.Tensor:
         # x: (batch, SEQ_LEN, 1) → (batch, 1, SEQ_LEN) para Conv1d
         x = x.transpose(1, 2)
         x = self.conv(x)                      # (batch, 32, 50)
@@ -43,6 +44,7 @@ class FoldedTransitClassifier(nn.Module):
         _, (hidden, _) = self.lstm(x)
         # hidden: (2, batch, hidden_size) — fwd + bwd del único layer
         combined = torch.cat([hidden[-2], hidden[-1]], dim=1)  # (batch, hidden*2)
+        combined = torch.cat([combined, shape_feat.unsqueeze(-1)], dim=1)  # (batch, hidden*2+1)
         return self.classifier(combined).squeeze(-1)           # (batch,)
 
 
@@ -55,5 +57,6 @@ if __name__ == "__main__":
     print(model)
     print(f"Parámetros entrenables: {count_parameters(model):,}")
     x = torch.randn(8, 200, 1)
-    out = model(x)
+    sf = torch.rand(8)
+    out = model(x, sf)
     print(f"Output shape: {out.shape} | rango: [{out.min():.3f}, {out.max():.3f}]")

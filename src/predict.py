@@ -27,6 +27,7 @@ warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier
 from preprocess_fold import normalize_robust, fold_to_bins, find_tls_periods
+from dataset_fold import _transit_width_fraction
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
 MODEL_PATH = os.path.join(MODELS_DIR, "best_model_cv.pth")
@@ -120,7 +121,8 @@ def predict_star(model: FoldedTransitClassifier, folded_flux: np.ndarray) -> flo
     """Retorna la probabilidad (0-1) de que la estrella tenga un planeta en tránsito."""
     flux_norm = normalize_robust(folded_flux)
     x = torch.tensor(flux_norm, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(DEVICE)
-    logit = model(x)
+    sf = torch.tensor([_transit_width_fraction(flux_norm)], dtype=torch.float32).to(DEVICE)
+    logit = model(x, sf)
     prob = torch.sigmoid(logit).item()
     return prob
 
