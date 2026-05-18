@@ -128,14 +128,50 @@ def build_positives(confirmed: pd.DataFrame, berger: pd.DataFrame, n: int = 100)
     return merged
 
 
-def build_negatives(berger: pd.DataFrame, exclude_kepids: set, n: int = 100) -> pd.DataFrame:
+def get_false_positive_kepids() -> pd.DataFrame:
+    """KIC IDs de KOIs confirmados como FALSE POSITIVE, tipo solar, con su efemeris.
+    Retorna DataFrame con columnas: kepid, koi_period, koi_time0bk."""
+    print("  Consultando FALSE POSITIVE KOIs (NASA Exoplanet Archive)...")
+    sql = f"""
+        SELECT kepid, koi_steff, koi_slogg, koi_period, koi_time0bk
+        FROM cumulative
+        WHERE koi_disposition = 'FALSE POSITIVE'
+          AND koi_steff BETWEEN {TEFF_MIN} AND {TEFF_MAX}
+          AND koi_slogg BETWEEN {LOGG_MIN} AND {LOGG_MAX}
     """
-    Estrellas Kepler sin ningún KOI conocido, tipo solar, más cercanas.
-    """
-    df = berger[~berger["kepid"].isin(exclude_kepids)].copy()
-    df = df.sort_values("sy_dist").head(n).reset_index(drop=True)
-    df["label"] = 0
+    df = _nea_query(sql)
+    df = df.drop_duplicates(subset=["kepid"]).reset_index(drop=True)
+    df["kepid"] = df["kepid"].astype(int)
+    print(f"  {len(df)} KOIs FALSE POSITIVE (tipo solar)")
     return df
+
+
+def build_negatives(berger: pd.DataFrame, exclude_kepids: set, n: int = 100,
+                    fp_kois: pd.DataFrame | None = None) -> pd.DataFrame:
+    """
+    Negativos: primero rellena con FALSE POSITIVE KOIs (etiqueta confiable),
+    luego complementa con estrellas no-KOI tipo solar si faltan ejemplos.
+    fp_kois: DataFrame con kepid, koi_period, koi_time0bk (o None para modo clásico).
+    """
+    frames = []
+
+    if fp_kois is not None and len(fp_kois) > 0:
+        fp_merged = fp_kois.merge(berger[["kepid", "sy_dist"]], on="kepid", how="inner")
+        fp_merged = fp_merged.sort_values("sy_dist").head(n).reset_index(drop=True)
+        fp_merged["label"] = 0
+        frames.append(fp_merged)
+        print(f"  FP KOIs incorporados como negativos: {len(fp_merged)}")
+
+    remaining = n - sum(len(f) for f in frames)
+    if remaining > 0:
+        used = exclude_kepids | (set(frames[0]["kepid"]) if frames else set())
+        nonkoi = berger[~berger["kepid"].isin(used)].copy()
+        nonkoi = nonkoi.sort_values("sy_dist").head(remaining).reset_index(drop=True)
+        nonkoi["label"] = 0
+        frames.append(nonkoi)
+        print(f"  No-KOI complementarios: {len(nonkoi)}")
+
+    return pd.concat(frames, ignore_index=True)
 
 
 def download_catalog(n: int = 100) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -168,12 +204,20 @@ def download_catalog(n: int = 100) -> tuple[pd.DataFrame, pd.DataFrame]:
     print("\nObteniendo lista completa de KOIs...")
     all_koi_ids = get_all_koi_kepids()
 
-    print("\nObteniendo catálogo de binarias eclipsantes para excluir de negativos...")
+    print("\nObteniendo catálogo de binarias eclipsantes para excluir de no-KOI...")
     eb_ids = get_kepler_eb_kepids()
+
+    print("\nObteniendo FALSE POSITIVE KOIs como negativos etiquetados...")
+    fp_kois = get_false_positive_kepids()
 
     print(f"\nCruzando con distancias Gaia y seleccionando {n} más cercanos...")
     positives = build_positives(confirmed, berger, n=n)
-    negatives = build_negatives(berger, exclude_kepids=all_koi_ids | eb_ids, n=n)
+    negatives = build_negatives(
+        berger,
+        exclude_kepids=all_koi_ids | eb_ids,
+        n=n,
+        fp_kois=fp_kois,
+    )
 
     positives.to_csv(pos_path, index=False)
     negatives.to_csv(neg_path, index=False)

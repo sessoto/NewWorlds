@@ -204,27 +204,47 @@ def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False):
     print(f"  Positivos OK: {ok} | Fallaron: {fail}")
 
 
-def process_negatives():
-    """Pliega cada CSV negativo usando BLS para encontrar el período dominante."""
-    print("\nProcesando negativos (sin planeta) — corriendo BLS...")
+def process_negatives(neg_catalog: pd.DataFrame | None = None):
+    """Pliega cada CSV negativo.
+    Si neg_catalog tiene koi_period para ese kepid, usa la efemeris conocida (FP KOI).
+    Si no, corre BLS para encontrar el período dominante (no-KOI clásico)."""
+    print("\nProcesando negativos (sin planeta)...")
     files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label0.csv")]
-    ok, fail = 0, 0
+    ok, fail, used_ephem, used_bls = 0, 0, 0, 0
+
+    ephem_lookup = {}
+    if neg_catalog is not None and "koi_period" in neg_catalog.columns:
+        for _, row in neg_catalog.iterrows():
+            if not pd.isna(row.get("koi_period")):
+                ephem_lookup[int(row["kepid"])] = (
+                    float(row["koi_period"]),
+                    float(row["koi_time0bk"]) if not pd.isna(row.get("koi_time0bk")) else None,
+                )
+
     for fname in tqdm(files, desc="negativos"):
         out_path = os.path.join(FOLDED_DIR, fname)
         if os.path.exists(out_path):
             ok += 1
             continue
 
+        kepid = int(fname.replace("KIC_", "").replace("_label0.csv", ""))
         df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
         time = df["time"].values.astype(np.float64)
         flux = normalize_robust(df["flux"].values.astype(np.float64))
 
-        period = find_bls_period(time, flux)
+        if kepid in ephem_lookup:
+            period, t0 = ephem_lookup[kepid]
+            used_ephem += 1
+        else:
+            period = find_bls_period(time, flux)
+            t0 = None
+            used_bls += 1
+
         if period is None:
             fail += 1
             continue
 
-        binned = fold_to_bins(time, flux, period=period, epoch_time=None)
+        binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
         if binned is None:
             fail += 1
             continue
@@ -233,7 +253,8 @@ def process_negatives():
         pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
         ok += 1
 
-    print(f"  Negativos OK: {ok} | Fallaron: {fail}")
+    print(f"  Negativos OK: {ok} | Fallaron: {fail} "
+          f"(efemeris: {used_ephem}, BLS: {used_bls})")
 
 
 def load_folded_index() -> pd.DataFrame:
@@ -275,8 +296,11 @@ if __name__ == "__main__":
     os.makedirs(FOLDED_DIR, exist_ok=True)
     pos_df = pd.read_csv(pos_csv)
 
+    neg_csv = os.path.join(RAW_DIR, "labels_negative.csv")
+    neg_df = pd.read_csv(neg_csv) if os.path.exists(neg_csv) else None
+
     process_positives(pos_df, use_bls=(args.mode == "bls"))
-    process_negatives()
+    process_negatives(neg_df)
 
     index = load_folded_index()
     print(f"\nTotal plegados: {len(index)}")
