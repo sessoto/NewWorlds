@@ -26,7 +26,8 @@ warnings.filterwarnings("ignore")
 
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier
-from preprocess_fold import normalize_robust, fold_to_bins, find_tls_periods
+from preprocess_fold import (normalize_robust, fold_to_bins, find_tls_periods,
+                             refine_period_candidates, has_secondary_eclipse)
 from dataset_fold import _transit_width_fraction
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
@@ -147,23 +148,32 @@ def analyze_star(name: str, star_id: str, mission: str,
     time, flux = lc_data
     print(f"        {len(flux):,} puntos | tiempo: {time[0]:.1f} – {time[-1]:.1f} días")
 
-    print("  [2/3] Buscando período (SNR-BLS, top-5 candidatos)...")
-    candidates = find_tls_periods(time, flux, n_peaks=5)
+    print("  [2/3] Buscando período (SNR-BLS, top-10 + refinamiento)...")
+    candidates = find_tls_periods(time, flux, n_peaks=10)
     if candidates is None:
         print("  FALLÓ: búsqueda de período falló.")
         result["status"] = "bls_failed"
         return result, None
-    print(f"        Candidatos: {[f'{p:.3f}d' for p, _ in candidates]}")
+    print(f"        Candidatos coarse: {[f'{p:.3f}d' for p, _ in candidates]}")
+    candidates = refine_period_candidates(time, flux, candidates)
+    print(f"        Candidatos refinados: {[f'{p:.3f}d' for p, _ in candidates]}")
 
-    print("  [3/3] Clasificando con el modelo...")
+    print("  [3/3] Clasificando con el modelo (filtro EB activo)...")
     best_prob, best_period, best_folded = 0.0, None, None
+    n_eb_rejected = 0
     for period, t0 in candidates:
         folded = fold_to_bins(time, flux, period=period, epoch_time=t0, n_bins=N_BINS)
         if folded is None:
             continue
+        # Filtro EB: descarta candidatos con eclipse secundario claro en fase ±0.5
+        if has_secondary_eclipse(folded):
+            n_eb_rejected += 1
+            continue
         prob = predict_star(model, folded)
         if prob > best_prob:
             best_prob, best_period, best_folded = prob, period, folded
+    if n_eb_rejected:
+        print(f"        {n_eb_rejected} candidatos descartados por eclipse secundario (EB)")
 
     if best_period is None:
         print("  FALLÓ: no se pudo plegar la curva.")

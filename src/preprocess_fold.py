@@ -107,41 +107,93 @@ def find_bls_periods(time: np.ndarray, flux: np.ndarray,
 
 
 def find_tls_periods(time: np.ndarray, flux: np.ndarray,
-                     n_peaks: int = 5) -> list[tuple[float, float]] | None:
+                     n_peaks: int = 10) -> list[tuple[float, float]] | None:
     """
     Búsqueda de períodos con astropy BoxLeastSquares (objetivo SNR).
-    Mejoras sobre BLS básico:
-      - Objetivo SNR: más sensible a tránsitos poco profundos
-      - Busca múltiples duraciones de tránsito en simultáneo
-      - Retorna T0 (época) para cada candidato → folding alineado correctamente
-      - Grid de períodos optimizado por astropy
-
     Retorna lista de (period_días, T0_días) ordenada por potencia descendente.
-    TLS completo (transitleastsquares) requiere batman, que no compila en Python 3.14
-    sin Visual C++ Build Tools.
     """
     from astropy.timeseries import BoxLeastSquares
     import astropy.units as u
     from scipy.signal import find_peaks as _find_peaks
     try:
-        periods = _bls_period_grid() * u.day   # grid manual ~925 pts, evita OOM
+        periods = _bls_period_grid() * u.day
         durations = np.array([0.05, 0.1, 0.2, 0.3, 0.4]) * u.day
         bls = BoxLeastSquares(time * u.day, flux)
         pg = bls.power(periods, durations, objective="snr")
         power = np.array(pg.power)
-        periods = np.array(pg.period.to(u.day).value)
+        periods_arr = np.array(pg.period.to(u.day).value)
         t0s = np.array(pg.transit_time.to(u.day).value)
 
         peaks, _ = _find_peaks(power, distance=10)
         if len(peaks) == 0:
             best = int(np.argmax(power))
-            return [(float(periods[best]), float(t0s[best]))]
+            return [(float(periods_arr[best]), float(t0s[best]))]
 
         top = peaks[np.argsort(power[peaks])[::-1][:n_peaks]]
-        return [(float(periods[i]), float(t0s[i])) for i in top]
+        return [(float(periods_arr[i]), float(t0s[i])) for i in top]
     except Exception as e:
         print(f"    Error TLS: {e}")
         return None
+
+
+def refine_period_candidates(time: np.ndarray, flux: np.ndarray,
+                              candidates: list[tuple[float, float]],
+                              fine_pts: int = 200,
+                              window: float = 0.05) -> list[tuple[float, float]]:
+    """
+    Refinamiento jerárquico de candidatos de período.
+    Por cada candidato (P, T0) del grid grueso, lanza un BLS fino
+    en el rango [P*(1-window), P*(1+window)] con fine_pts puntos.
+    Retorna la lista de candidatos refinados en el mismo orden.
+    """
+    from astropy.timeseries import BoxLeastSquares
+    import astropy.units as u
+
+    durations = np.array([0.05, 0.1, 0.2, 0.3, 0.4]) * u.day
+    bls = BoxLeastSquares(time * u.day, flux)
+    refined = []
+    for period, _ in candidates:
+        try:
+            fine_grid = np.linspace(period * (1 - window),
+                                    period * (1 + window), fine_pts) * u.day
+            pg = bls.power(fine_grid, durations, objective="snr")
+            best = int(np.argmax(pg.power))
+            refined.append((float(pg.period[best].to(u.day).value),
+                            float(pg.transit_time[best].to(u.day).value)))
+        except Exception:
+            refined.append((period, _))  # fallback al candidato original
+    return refined
+
+
+def has_secondary_eclipse(folded_flux: np.ndarray,
+                           min_primary_depth: float = 0.5,
+                           secondary_ratio: float = 0.20) -> bool:
+    """
+    Detecta eclipse secundario en fase ±0.5 (indicador de binaria eclipsante).
+    Compara la profundidad del dip en los bordes del array (fase ±0.5)
+    contra el dip central (fase 0). Si el secundario supera secondary_ratio
+    veces la profundidad del primario, clasifica como EB.
+
+    Args:
+        min_primary_depth: profundidad mínima normalizada del dip primario
+                           para activar el chequeo (evita falsos positivos en
+                           curvas planas).
+        secondary_ratio: fracción mínima del primario que debe alcanzar el
+                         secundario para considerarlo eclipse real.
+    """
+    n = len(folded_flux)
+    median = float(np.median(folded_flux))
+    hw = max(5, n // 20)          # ±5% de bins alrededor del centro
+    ew = max(10, n // 20)         # zona de borde (fase ±0.5)
+
+    center = n // 2
+    primary_depth = median - float(np.min(folded_flux[center - hw: center + hw]))
+    if primary_depth < min_primary_depth:
+        return False
+
+    secondary_region = np.concatenate([folded_flux[:ew], folded_flux[-ew:]])
+    secondary_depth = median - float(np.min(secondary_region))
+    return secondary_depth >= secondary_ratio * primary_depth
 
 
 def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False):
@@ -228,7 +280,14 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None):
             continue
 
         kepid = int(fname.replace("KIC_", "").replace("_label0.csv", ""))
-        df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+        try:
+            df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+        except Exception:
+            fail += 1
+            continue
+        if df.empty or "time" not in df.columns or "flux" not in df.columns:
+            fail += 1
+            continue
         time = df["time"].values.astype(np.float64)
         flux = normalize_robust(df["flux"].values.astype(np.float64))
 
