@@ -306,7 +306,12 @@ def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
 
         df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
         time = df["time"].values.astype(np.float64)
-        flux = normalize_robust(df["flux"].values.astype(np.float64))
+        # NOTA: flux NO se normalize_robust aquí — se hace DESPUÉS de plegar para
+        # que la escala coincida con lo que predict.py ve en inferencia.
+        # El bug previo (normalize_robust antes de fold) producía una escala
+        # ~16× distinta entre training e inferencia (IQR sobre 65k puntos crudos
+        # vs IQR sobre los 200 bin-medianas).
+        flux = df["flux"].values.astype(np.float64)
 
         # Determinar (period, t0, duration_days)
         if use_bls:
@@ -331,6 +336,7 @@ def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
             if binned is None:
                 fail += 1
                 continue
+            binned = normalize_robust(binned)   # normalización robusta sobre los 200 bins
             phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
             pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
 
@@ -338,6 +344,7 @@ def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
             local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
                                        duration_days=duration_days)
             if local is not None:
+                local = normalize_robust(local)  # normalización sobre los 61 bins locales
                 _save_local_view(local, fname)
                 local_ok += 1
 
@@ -387,7 +394,8 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None,
             fail += 1
             continue
         time = df["time"].values.astype(np.float64)
-        flux = normalize_robust(df["flux"].values.astype(np.float64))
+        # Ver nota en process_positives — normalize_robust se aplica DESPUÉS de plegar.
+        flux = df["flux"].values.astype(np.float64)
 
         # Determinar (period, t0, duration_days)
         duration_days = None
@@ -417,6 +425,7 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None,
             if binned is None:
                 fail += 1
                 continue
+            binned = normalize_robust(binned)
             phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
             pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
 
@@ -424,6 +433,7 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None,
             local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
                                        duration_days=duration_days)
             if local is not None:
+                local = normalize_robust(local)
                 _save_local_view(local, fname)
                 local_ok += 1
 
