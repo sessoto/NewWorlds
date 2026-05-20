@@ -58,9 +58,20 @@ def sample_config(seed: int) -> dict:
     return {k: rng.choice(v) for k, v in SEARCH_SPACE.items()}
 
 
-def _make_loader(records: list, augment: bool) -> DataLoader:
-    ds = FoldedTransitDataset(records, augment=augment)
+def _make_loader(records: list, augment: bool, load_local: bool = False) -> DataLoader:
+    ds = FoldedTransitDataset(records, augment=augment, load_local=load_local)
     return DataLoader(ds, batch_size=BATCH_SIZE, shuffle=augment, collate_fn=collate_fn, num_workers=0)
+
+
+def _forward_batch(model, batch):
+    """Igual que train_fold._forward_batch — soporta batches con o sin x_local."""
+    if len(batch) == 4:
+        x, y, sf, xl = batch
+        x, y, sf, xl = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE), xl.to(DEVICE)
+        return model(x, sf, x_local=xl), y
+    x, y, sf = batch
+    x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
+    return model(x, sf), y
 
 
 def _pos_weight(records: list) -> torch.Tensor:
@@ -71,14 +82,15 @@ def _pos_weight(records: list) -> torch.Tensor:
 
 
 def train_model(train_records: list, val_records: list, config: dict,
-                verbose: bool = False) -> tuple[float, nn.Module, dict]:
+                verbose: bool = False, use_local_view: bool = False) -> tuple[float, nn.Module, dict]:
     """Entrena un modelo con la config dada. Retorna (best_val_auc, modelo, history)."""
-    train_loader = _make_loader(train_records, augment=True)
-    val_loader = _make_loader(val_records, augment=False)
+    train_loader = _make_loader(train_records, augment=True,  load_local=use_local_view)
+    val_loader   = _make_loader(val_records,   augment=False, load_local=use_local_view)
 
     model = FoldedTransitClassifier(
         hidden_size=config["hidden_size"],
         dropout=config["dropout"],
+        use_local_view=use_local_view,
     ).to(DEVICE)
 
     optimizer = torch.optim.Adam(model.parameters(), lr=config["lr"],
@@ -95,10 +107,10 @@ def train_model(train_records: list, val_records: list, config: dict,
     for epoch in range(1, EPOCHS + 1):
         model.train()
         epoch_train_loss = 0.0
-        for x, y, sf in train_loader:
-            x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
+        for batch in train_loader:
             optimizer.zero_grad()
-            loss = criterion_train(model(x, sf), y)
+            logits, y = _forward_batch(model, batch)
+            loss = criterion_train(logits, y)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -109,9 +121,8 @@ def train_model(train_records: list, val_records: list, config: dict,
         all_logits, all_labels = [], []
         val_loss = 0.0
         with torch.no_grad():
-            for x, y, sf in val_loader:
-                x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
-                logits = model(x, sf)
+            for batch in val_loader:
+                logits, y = _forward_batch(model, batch)
                 val_loss += criterion_eval(logits, y).item()
                 all_logits.extend(logits.cpu().numpy())
                 all_labels.extend(y.cpu().numpy())
@@ -146,9 +157,9 @@ def train_model(train_records: list, val_records: list, config: dict,
     return best_auc, model, history
 
 
-def evaluate_config(records: list, labels: list, config: dict, n_folds: int) -> tuple[float, list]:
-    """Evalúa una configuración con StratifiedGroupKFold (agrupado por kepid).
-    Retorna (auc_promedio, [auc_por_fold])."""
+def evaluate_config(records: list, labels: list, config: dict, n_folds: int,
+                     use_local_view: bool = False) -> tuple[float, list]:
+    """Evalúa una configuración con StratifiedGroupKFold (agrupado por kepid)."""
     groups = [r["kic_id"] for r in records]
     skf = StratifiedGroupKFold(n_splits=n_folds, shuffle=True, random_state=42)
     fold_aucs = []
@@ -156,20 +167,22 @@ def evaluate_config(records: list, labels: list, config: dict, n_folds: int) -> 
     for train_idx, val_idx in skf.split(records, labels, groups=groups):
         train_rec = [records[i] for i in train_idx]
         val_rec = [records[i] for i in val_idx]
-        auc, _, _ = train_model(train_rec, val_rec, config, verbose=False)
+        auc, _, _ = train_model(train_rec, val_rec, config, verbose=False,
+                                use_local_view=use_local_view)
         fold_aucs.append(round(auc, 4))
 
     return float(np.mean(fold_aucs)), fold_aucs
 
 
 @torch.no_grad()
-def evaluate_test(model: nn.Module, test_records: list) -> tuple[float, np.ndarray, np.ndarray]:
-    test_loader = _make_loader(test_records, augment=False)
+def evaluate_test(model: nn.Module, test_records: list,
+                  use_local_view: bool = False) -> tuple[float, np.ndarray, np.ndarray]:
+    test_loader = _make_loader(test_records, augment=False, load_local=use_local_view)
     model.eval()
     all_logits, all_labels = [], []
-    for x, y, sf in test_loader:
-        x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
-        all_logits.extend(model(x, sf).cpu().numpy())
+    for batch in test_loader:
+        logits, y = _forward_batch(model, batch)
+        all_logits.extend(logits.cpu().numpy())
         all_labels.extend(y.cpu().numpy())
     probs = 1.0 / (1.0 + np.exp(-np.array(all_logits)))
     auc = roc_auc_score(all_labels, probs)
@@ -196,7 +209,7 @@ def save_results_plot(cv_results: list):
     plt.close(fig)
 
 
-def main(n_iter: int = 20, n_folds: int = 5):
+def main(n_iter: int = 20, n_folds: int = 5, use_local_view: bool = False):
     os.makedirs(MODELS_DIR, exist_ok=True)
 
     index = load_folded_index()
@@ -204,7 +217,15 @@ def main(n_iter: int = 20, n_folds: int = 5):
         print("ERROR: Sin datos plegados. Ejecuta preprocess_fold.py primero.")
         return
 
-    print(f"Dataset plegado: {len(index)} curvas")
+    if use_local_view:
+        if "path_local" not in index.columns:
+            print("ERROR: índice no tiene 'path_local'. Re-ejecutá preprocess_fold.py.")
+            return
+        before = len(index)
+        index = index[index["path_local"].notna()].reset_index(drop=True)
+        print(f"Vista local activada: {before} → {len(index)} records con path_local")
+
+    print(f"Dataset plegado: {len(index)} curvas | use_local_view={use_local_view}")
     print(index["label"].value_counts().to_string())
 
     # Test set fijo — separado antes de cualquier CV, agrupado por kepid para
@@ -232,7 +253,8 @@ def main(n_iter: int = 20, n_folds: int = 5):
               f"lr={config['lr']} | hidden={config['hidden_size']} "
               f"| dropout={config['dropout']} | wd={config['weight_decay']}")
 
-        mean_auc, fold_aucs = evaluate_config(train_val_rec, train_val_lab, config, n_folds)
+        mean_auc, fold_aucs = evaluate_config(train_val_rec, train_val_lab, config, n_folds,
+                                              use_local_view=use_local_view)
         std_auc = float(np.std(fold_aucs))
         print(f"  AUC CV: {mean_auc:.4f} ± {std_auc:.4f}  {fold_aucs}")
         cv_results.append({"config": config, "mean_auc": mean_auc,
@@ -249,10 +271,12 @@ def main(n_iter: int = 20, n_folds: int = 5):
 
     print(f"\nReentrenando la mejor configuración sobre todos los datos train+val...")
     best_val_auc, best_model, best_history = train_model(
-        train_val_rec, test_rec, best["config"], verbose=True
+        train_val_rec, test_rec, best["config"], verbose=True,
+        use_local_view=use_local_view,
     )
 
-    test_auc, test_probs, test_labels = evaluate_test(best_model, test_rec)
+    test_auc, test_probs, test_labels = evaluate_test(best_model, test_rec,
+                                                       use_local_view=use_local_view)
     print(f"\nAUC en test: {test_auc:.4f}")
     print("\nReporte de clasificación (umbral=0.5):")
     print(classification_report(test_labels, test_probs >= 0.5,
@@ -265,6 +289,7 @@ def main(n_iter: int = 20, n_folds: int = 5):
         json.dump({
             "n_folds": n_folds,
             "n_iter": n_iter,
+            "use_local_view": use_local_view,
             "best_config": best["config"],
             "best_cv_auc": best["mean_auc"],
             "best_cv_std": best["std_auc"],
@@ -296,5 +321,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--n_iter", type=int, default=20, help="Configuraciones aleatorias a probar")
     parser.add_argument("--n_folds", type=int, default=5, help="Número de folds")
+    parser.add_argument("--local", action="store_true",
+                        help="Activa la rama local (Astronet). Requiere data/folded_local/.")
     args = parser.parse_args()
-    main(n_iter=args.n_iter, n_folds=args.n_folds)
+    main(n_iter=args.n_iter, n_folds=args.n_folds, use_local_view=args.local)

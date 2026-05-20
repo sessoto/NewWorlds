@@ -27,13 +27,23 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 set_seed(42)
 
 
+def _forward_batch(model, batch):
+    """Compatible con batches (x,y,sf) o (x,y,sf,x_local). Retorna (logits, y)."""
+    if len(batch) == 4:
+        x, y, sf, xl = batch
+        x, y, sf, xl = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE), xl.to(DEVICE)
+        return model(x, sf, x_local=xl), y
+    x, y, sf = batch
+    x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
+    return model(x, sf), y
+
+
 def train_epoch(model, loader, optimizer, criterion):
     model.train()
     total_loss = 0.0
-    for x, y, sf in tqdm(loader, desc="  train", leave=False):
-        x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
+    for batch in tqdm(loader, desc="  train", leave=False):
         optimizer.zero_grad()
-        logits = model(x, sf)
+        logits, y = _forward_batch(model, batch)
         loss = criterion(logits, y)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -46,9 +56,8 @@ def train_epoch(model, loader, optimizer, criterion):
 def evaluate(model, loader, criterion):
     model.eval()
     all_logits, all_labels, total_loss = [], [], 0.0
-    for x, y, sf in loader:
-        x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
-        logits = model(x, sf)
+    for batch in loader:
+        logits, y = _forward_batch(model, batch)
         total_loss += criterion(logits, y).item()
         all_logits.extend(logits.cpu().numpy())
         all_labels.extend(y.cpu().numpy())
@@ -60,7 +69,8 @@ def evaluate(model, loader, criterion):
 
 
 def train(epochs: int = 50, batch_size: int = 16, lr: float = 1e-3,
-          weight_decay: float = 1e-4, early_stop_patience: int = 10):
+          weight_decay: float = 1e-4, early_stop_patience: int = 10,
+          use_local_view: bool = False):
     os.makedirs(MODELS_DIR, exist_ok=True)
 
     index = load_folded_index()
@@ -68,10 +78,19 @@ def train(epochs: int = 50, batch_size: int = 16, lr: float = 1e-3,
         print("ERROR: Sin datos plegados. Ejecuta preprocess_fold.py primero.")
         return None, None
 
-    print(f"Dataset plegado: {len(index)} curvas")
+    # Si pidieron local view, filtrar a records que tengan path_local disponible.
+    if use_local_view:
+        if "path_local" not in index.columns:
+            print("ERROR: índice plegado no tiene 'path_local'. Re-ejecutá preprocess_fold.py.")
+            return None, None
+        before = len(index)
+        index = index[index["path_local"].notna()].reset_index(drop=True)
+        print(f"Vista local: filtrado {before} → {len(index)} records con path_local")
+
+    print(f"Dataset plegado: {len(index)} curvas | use_local_view={use_local_view}")
     print(index["label"].value_counts().to_string())
 
-    train_ds, val_ds, test_ds = build_datasets(index)
+    train_ds, val_ds, test_ds = build_datasets(index, load_local=use_local_view)
     train_loader, val_loader, test_loader = make_loaders(train_ds, val_ds, test_ds, batch_size)
     print(f"\nSplits: train={len(train_ds)} | val={len(val_ds)} | test={len(test_ds)}")
 
@@ -81,7 +100,7 @@ def train(epochs: int = 50, batch_size: int = 16, lr: float = 1e-3,
     pos_weight = torch.tensor([n_neg / max(n_pos, 1)], dtype=torch.float32, device=DEVICE)
     print(f"Train balance: {n_pos} positivos | {n_neg} negativos | pos_weight={pos_weight.item():.3f}")
 
-    model = FoldedTransitClassifier().to(DEVICE)
+    model = FoldedTransitClassifier(use_local_view=use_local_view).to(DEVICE)
     print(f"Dispositivo: {DEVICE} | Parámetros: {count_parameters(model):,}")
 
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
@@ -157,4 +176,13 @@ def _plot_history(history: dict):
 
 
 if __name__ == "__main__":
-    train(epochs=50, batch_size=16, lr=1e-3)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--local", action="store_true",
+                        help="Entrena el modelo dual-view (global + local), estilo Astronet.")
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    args = parser.parse_args()
+    train(epochs=args.epochs, batch_size=args.batch_size, lr=args.lr,
+          use_local_view=args.local)

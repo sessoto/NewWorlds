@@ -12,7 +12,8 @@ from sklearn.model_selection import train_test_split
 
 FOLDED_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "folded")
 
-SEQ_LEN = 200  # n_bins en preprocess_fold.py
+SEQ_LEN       = 200  # n_bins de la vista global (preprocess_fold.N_BINS)
+SEQ_LEN_LOCAL = 61   # n_bins de la vista local (preprocess_fold.N_BINS_LOCAL)
 
 
 def _transit_width_fraction(flux: np.ndarray) -> float:
@@ -26,36 +27,64 @@ def _transit_width_fraction(flux: np.ndarray) -> float:
     return float(np.mean(flux < threshold))
 
 
+def _load_and_resample(path: str, target_len: int) -> np.ndarray:
+    df = pd.read_csv(path)
+    flux = df["flux"].values.astype(np.float32)
+    if len(flux) != target_len:
+        x = np.linspace(0, len(flux) - 1, target_len)
+        flux = np.interp(x, np.arange(len(flux)), flux).astype(np.float32)
+    return np.nan_to_num(flux, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 class FoldedTransitDataset(Dataset):
-    def __init__(self, records: list[dict], augment: bool = False):
-        self.records = records
-        self.augment = augment
+    """Dataset de curvas plegadas. Opcionalmente carga la vista local si
+    los records tienen `path_local` y se pasa `load_local=True`.
+    Cuando load_local=True, __getitem__ retorna (x_global, y, shape_feat, x_local)."""
+
+    def __init__(self, records: list[dict], augment: bool = False,
+                 load_local: bool = False):
+        self.records    = records
+        self.augment    = augment
+        self.load_local = load_local
 
     def __len__(self):
         return len(self.records)
 
     def __getitem__(self, idx):
         record = self.records[idx]
-        df = pd.read_csv(record["path"])
-        flux = df["flux"].values.astype(np.float32)
-
-        # Asegurar longitud fija
-        if len(flux) != SEQ_LEN:
-            x = np.linspace(0, len(flux) - 1, SEQ_LEN)
-            flux = np.interp(x, np.arange(len(flux)), flux).astype(np.float32)
-
-        # Reemplazar NaN/inf si quedan
-        flux = np.nan_to_num(flux, nan=0.0, posinf=0.0, neginf=0.0)
+        flux   = _load_and_resample(record["path"], SEQ_LEN)
 
         if self.augment:
             flux = self._augment(flux)
 
         shape_feat = _transit_width_fraction(flux)
 
-        x = torch.tensor(flux).unsqueeze(-1)          # (SEQ_LEN, 1)
-        y = torch.tensor(record["label"], dtype=torch.float32)
+        x  = torch.tensor(flux).unsqueeze(-1)          # (SEQ_LEN, 1)
+        y  = torch.tensor(record["label"], dtype=torch.float32)
         sf = torch.tensor(shape_feat, dtype=torch.float32)
-        return x, y, sf
+
+        if not self.load_local:
+            return x, y, sf
+
+        # Vista local
+        local_path = record.get("path_local")
+        if local_path and os.path.exists(local_path):
+            local = _load_and_resample(local_path, SEQ_LEN_LOCAL)
+        else:
+            # Fallback: zeros (sin vista local disponible). El collate_fn permite
+            # batches mixtos, pero idealmente todos los records tienen path_local.
+            local = np.zeros(SEQ_LEN_LOCAL, dtype=np.float32)
+
+        if self.augment:
+            # shift pequeño ±10% del largo (los tránsitos pueden no estar perfectamente centrados
+            # cuando t0 proviene de BLS).
+            max_shift = int(0.10 * SEQ_LEN_LOCAL)
+            shift = np.random.randint(-max_shift, max_shift + 1)
+            local = np.roll(local, shift).astype(np.float32)
+            local = local + np.random.normal(0, 0.001, size=local.shape).astype(np.float32)
+
+        x_local = torch.tensor(local).unsqueeze(-1)    # (SEQ_LEN_LOCAL, 1)
+        return x, y, sf, x_local
 
     def _augment(self, flux: np.ndarray) -> np.ndarray:
         # Ruido pequeño (las curvas plegadas ya tienen señal limpia)
@@ -87,7 +116,8 @@ def _group_stratified_split(records: list[dict], test_size: float, random_state:
     return train, test
 
 
-def build_datasets(index_df: pd.DataFrame, val_size: float = 0.15, test_size: float = 0.15):
+def build_datasets(index_df: pd.DataFrame, val_size: float = 0.15, test_size: float = 0.15,
+                   load_local: bool = False):
     records = index_df.to_dict("records")
 
     train_val, test = _group_stratified_split(records, test_size=test_size, random_state=42)
@@ -95,13 +125,17 @@ def build_datasets(index_df: pd.DataFrame, val_size: float = 0.15, test_size: fl
     train, val      = _group_stratified_split(train_val, test_size=val_ratio, random_state=42)
 
     return (
-        FoldedTransitDataset(train, augment=True),
-        FoldedTransitDataset(val, augment=False),
-        FoldedTransitDataset(test, augment=False),
+        FoldedTransitDataset(train, augment=True,  load_local=load_local),
+        FoldedTransitDataset(val,   augment=False, load_local=load_local),
+        FoldedTransitDataset(test,  augment=False, load_local=load_local),
     )
 
 
 def collate_fn(batch):
+    """Collate compatible con o sin vista local — detecta longitud de tupla."""
+    if len(batch[0]) == 4:
+        xs, ys, sfs, locals_ = zip(*batch)
+        return torch.stack(xs), torch.stack(ys), torch.stack(sfs), torch.stack(locals_)
     xs, ys, sfs = zip(*batch)
     return torch.stack(xs), torch.stack(ys), torch.stack(sfs)
 

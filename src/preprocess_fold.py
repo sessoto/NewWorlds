@@ -15,11 +15,14 @@ from tqdm import tqdm
 
 warnings.filterwarnings("ignore")
 
-PROCESSED_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "processed")
-FOLDED_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "folded")
-RAW_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "raw")
+PROCESSED_DIR    = os.path.join(os.path.dirname(__file__), "..", "data", "processed")
+FOLDED_DIR       = os.path.join(os.path.dirname(__file__), "..", "data", "folded")
+FOLDED_LOCAL_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "folded_local")
+RAW_DIR          = os.path.join(os.path.dirname(__file__), "..", "data", "raw")
 
-N_BINS = 200
+N_BINS          = 200    # bins de la vista global (fase completa)
+N_BINS_LOCAL    = 61     # bins de la vista local (alrededor del tránsito)
+N_DURATIONS     = 3      # ventana local = ±N_DURATIONS × duration alrededor de T0
 BLS_PERIOD_MIN = 0.5    # días
 BLS_PERIOD_MAX = 300.0  # días (extendido para capturar órbitas largas)
 
@@ -65,6 +68,60 @@ def fold_to_bins(time: np.ndarray, flux: np.ndarray, period: float,
         return None
 
 
+def fold_to_local_view(time: np.ndarray, flux: np.ndarray,
+                       period: float, epoch_time: float, duration_days: float,
+                       n_bins: int = N_BINS_LOCAL,
+                       n_durations: int = N_DURATIONS) -> np.ndarray | None:
+    """
+    Vista local (Shallue & Vanderburg 2018): pliega la curva, aísla la ventana
+    ±n_durations × duration alrededor de T0 y bin-ea a n_bins puntos uniformes
+    en esa ventana. Retorna np.array shape (n_bins,) o None si falla.
+
+    Args:
+        time, flux: arrays raw de la curva de luz
+        period: período en días
+        epoch_time: tiempo del tránsito (T0) en días, mismo origen que `time`
+        duration_days: duración del tránsito en días
+        n_bins: bins de salida (61 por defecto, estándar Astronet)
+        n_durations: ventana = ±n_durations × duración (3 por defecto)
+    """
+    if duration_days is None or duration_days <= 0 or not np.isfinite(duration_days):
+        return None
+    try:
+        lc = lk.LightCurve(time=time, flux=flux)
+        lc_folded = lc.fold(period=period, epoch_time=epoch_time)
+        phase_time = np.asarray(lc_folded.time.value, dtype=np.float64)
+        flux_arr   = np.asarray(lc_folded.flux.value, dtype=np.float64)
+
+        window = n_durations * duration_days
+        mask = np.abs(phase_time) <= window
+        if mask.sum() < n_bins:
+            return None
+
+        # Bineado por mediana (robusto a outliers) en n_bins uniformes
+        bin_edges = np.linspace(-window, window, n_bins + 1)
+        digitized = np.digitize(phase_time[mask], bin_edges) - 1
+        digitized = np.clip(digitized, 0, n_bins - 1)
+
+        binned = np.full(n_bins, np.nan, dtype=np.float64)
+        for i in range(n_bins):
+            sel = digitized == i
+            if sel.any():
+                binned[i] = np.nanmedian(flux_arr[mask][sel])
+
+        # Interpolar bins vacíos
+        valid = ~np.isnan(binned)
+        if valid.sum() < n_bins // 4:
+            return None
+        if (~valid).any():
+            x = np.arange(n_bins)
+            binned = np.interp(x, x[valid], binned[valid])
+        return binned.astype(np.float32)
+    except Exception as e:
+        print(f"    Error fold_local: {e}")
+        return None
+
+
 def _bls_period_grid() -> np.ndarray:
     """Grid escalonado: paso fino en períodos cortos, grueso en largos."""
     return np.concatenate([
@@ -80,6 +137,23 @@ def find_bls_period(time: np.ndarray, flux: np.ndarray) -> float | None:
         lc = lk.LightCurve(time=time, flux=flux)
         pg = lc.to_periodogram(method="bls", period=_bls_period_grid())
         return float(pg.period_at_max_power.value)
+    except Exception as e:
+        print(f"    Error BLS: {e}")
+        return None
+
+
+def find_bls_period_t0_duration(time: np.ndarray, flux: np.ndarray) -> tuple[float, float, float] | None:
+    """Corre BLS y retorna (period_dias, t0_dias, duration_dias) o None."""
+    from astropy.timeseries import BoxLeastSquares
+    import astropy.units as u
+    try:
+        durations = np.array([0.05, 0.1, 0.2, 0.3, 0.4]) * u.day
+        bls = BoxLeastSquares(time * u.day, flux)
+        pg = bls.power(_bls_period_grid() * u.day, durations, objective="snr")
+        i = int(np.argmax(np.array(pg.power)))
+        return (float(pg.period[i].to(u.day).value),
+                float(pg.transit_time[i].to(u.day).value),
+                float(pg.duration[i].to(u.day).value))
     except Exception as e:
         print(f"    Error BLS: {e}")
         return None
@@ -196,73 +270,93 @@ def has_secondary_eclipse(folded_flux: np.ndarray,
     return secondary_depth >= secondary_ratio * primary_depth
 
 
-def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False):
+def _save_local_view(local: np.ndarray, fname: str):
+    """Guarda la vista local en data/folded_local/ con el mismo nombre que la global."""
+    os.makedirs(FOLDED_LOCAL_DIR, exist_ok=True)
+    out_path = os.path.join(FOLDED_LOCAL_DIR, fname)
+    phase = np.linspace(-1.0, 1.0, N_BINS_LOCAL, endpoint=False)  # eje en unidades de duración
+    pd.DataFrame({"phase": phase, "flux": local}).to_csv(out_path, index=False)
+
+
+def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
+                      compute_local: bool = True):
     """
     Pliega cada CSV positivo.
     use_bls=False (default): usa koi_period/koi_time0bk del catálogo NEA.
-    use_bls=True: usa BLS igual que los negativos — hace que el training
-                  refleje exactamente el escenario de inferencia.
+    use_bls=True: usa BLS igual que los negativos.
+    compute_local: si True (default), también guarda la vista local en folded_local/.
     """
     mode_str = "BLS (modo inferencia)" if use_bls else "efemeris del catálogo"
-    print(f"Procesando positivos (con planeta) — {mode_str}...")
+    print(f"Procesando positivos (con planeta) — {mode_str}{'+local' if compute_local else ''}...")
     files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label1.csv")]
-    ok, fail = 0, 0
+    ok, fail, local_ok = 0, 0, 0
 
-    if use_bls:
-        for fname in tqdm(files, desc="positivos (BLS)"):
-            out_path = os.path.join(FOLDED_DIR, fname)
-            if os.path.exists(out_path):
-                ok += 1
-                continue
-            df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
-            time = df["time"].values.astype(np.float64)
-            flux = normalize_robust(df["flux"].values.astype(np.float64))
-            period = find_bls_period(time, flux)
-            if period is None:
-                fail += 1
-                continue
-            binned = fold_to_bins(time, flux, period=period, epoch_time=None)
-            if binned is None:
-                fail += 1
-                continue
-            phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
-            pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
+    pos_lookup = pos_catalog.set_index("kepid").to_dict("index") if not use_bls else {}
+
+    for fname in tqdm(files, desc=f"positivos ({mode_str.split()[0]})"):
+        out_path       = os.path.join(FOLDED_DIR, fname)
+        out_path_local = os.path.join(FOLDED_LOCAL_DIR, fname)
+        kepid = int(fname.replace("KIC_", "").replace("_label1.csv", ""))
+
+        need_global = not os.path.exists(out_path)
+        need_local  = compute_local and not os.path.exists(out_path_local)
+        if not need_global and not need_local:
             ok += 1
-    else:
-        pos_lookup = pos_catalog.set_index("kepid").to_dict("index")
-        for fname in tqdm(files, desc="positivos (catálogo)"):
-            kepid = int(fname.replace("KIC_", "").replace("_label1.csv", ""))
-            out_path = os.path.join(FOLDED_DIR, fname)
-            if os.path.exists(out_path):
-                ok += 1
+            continue
+
+        df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+        time = df["time"].values.astype(np.float64)
+        flux = normalize_robust(df["flux"].values.astype(np.float64))
+
+        # Determinar (period, t0, duration_days)
+        if use_bls:
+            res = find_bls_period_t0_duration(time, flux)
+            if res is None:
+                fail += 1
                 continue
+            period, t0, duration_days = res
+        else:
             meta = pos_lookup.get(kepid)
             if meta is None or pd.isna(meta.get("koi_period")):
                 fail += 1
                 continue
-            df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
-            time = df["time"].values.astype(np.float64)
-            flux = normalize_robust(df["flux"].values.astype(np.float64))
             period = float(meta["koi_period"])
-            t0 = float(meta["koi_time0bk"]) if not pd.isna(meta.get("koi_time0bk")) else None
+            t0     = float(meta["koi_time0bk"]) if not pd.isna(meta.get("koi_time0bk")) else None
+            # koi_duration está en horas → días
+            kd = meta.get("koi_duration")
+            duration_days = float(kd) / 24.0 if (kd is not None and not pd.isna(kd)) else None
+
+        if need_global:
             binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
             if binned is None:
                 fail += 1
                 continue
             phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
             pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
-            ok += 1
 
-    print(f"  Positivos OK: {ok} | Fallaron: {fail}")
+        if need_local and t0 is not None and duration_days is not None:
+            local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
+                                       duration_days=duration_days)
+            if local is not None:
+                _save_local_view(local, fname)
+                local_ok += 1
+
+        ok += 1
+
+    extra = f" | local OK: {local_ok}" if compute_local else ""
+    print(f"  Positivos OK: {ok} | Fallaron: {fail}{extra}")
 
 
-def process_negatives(neg_catalog: pd.DataFrame | None = None):
-    """Pliega cada CSV negativo.
+def process_negatives(neg_catalog: pd.DataFrame | None = None,
+                      compute_local: bool = True):
+    """Pliega cada CSV negativo (global + local view opcional).
     Si neg_catalog tiene koi_period para ese kepid, usa la efemeris conocida (FP KOI).
-    Si no, corre BLS para encontrar el período dominante (no-KOI clásico)."""
+    Si no, corre BLS para encontrar el período dominante (no-KOI clásico).
+    En ambos casos, la duración para la vista local se estima vía BLS.
+    """
     print("\nProcesando negativos (sin planeta)...")
     files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label0.csv")]
-    ok, fail, used_ephem, used_bls = 0, 0, 0, 0
+    ok, fail, used_ephem, used_bls, local_ok = 0, 0, 0, 0, 0
 
     ephem_lookup = {}
     if neg_catalog is not None and "koi_period" in neg_catalog.columns:
@@ -274,8 +368,12 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None):
                 )
 
     for fname in tqdm(files, desc="negativos"):
-        out_path = os.path.join(FOLDED_DIR, fname)
-        if os.path.exists(out_path):
+        out_path       = os.path.join(FOLDED_DIR, fname)
+        out_path_local = os.path.join(FOLDED_LOCAL_DIR, fname)
+
+        need_global = not os.path.exists(out_path)
+        need_local  = compute_local and not os.path.exists(out_path_local)
+        if not need_global and not need_local:
             ok += 1
             continue
 
@@ -291,35 +389,56 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None):
         time = df["time"].values.astype(np.float64)
         flux = normalize_robust(df["flux"].values.astype(np.float64))
 
+        # Determinar (period, t0, duration_days)
+        duration_days = None
         if kepid in ephem_lookup:
             period, t0 = ephem_lookup[kepid]
             used_ephem += 1
+            # Duración no está en el catálogo de negativos → estimar con BLS si la
+            # necesitamos para la vista local.
+            if need_local:
+                res = find_bls_period_t0_duration(time, flux)
+                if res is not None:
+                    duration_days = res[2]
         else:
-            period = find_bls_period(time, flux)
-            t0 = None
+            res = find_bls_period_t0_duration(time, flux)
+            if res is None:
+                fail += 1
+                continue
+            period, t0, duration_days = res
             used_bls += 1
 
         if period is None:
             fail += 1
             continue
 
-        binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
-        if binned is None:
-            fail += 1
-            continue
+        if need_global:
+            binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
+            if binned is None:
+                fail += 1
+                continue
+            phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+            pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
 
-        phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
-        pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
+        if need_local and t0 is not None and duration_days is not None:
+            local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
+                                       duration_days=duration_days)
+            if local is not None:
+                _save_local_view(local, fname)
+                local_ok += 1
+
         ok += 1
 
+    extra = f" | local OK: {local_ok}" if compute_local else ""
     print(f"  Negativos OK: {ok} | Fallaron: {fail} "
-          f"(efemeris: {used_ephem}, BLS: {used_bls})")
+          f"(efemeris: {used_ephem}, BLS: {used_bls}){extra}")
 
 
 def load_folded_index() -> pd.DataFrame:
-    """Índice de todos los CSVs plegados con ruta y etiqueta."""
+    """Índice de CSVs plegados con vista global. Si existe la vista local
+    correspondiente en folded_local/, agrega la columna 'path_local'."""
     if not os.path.exists(FOLDED_DIR):
-        return pd.DataFrame(columns=["path", "kic_id", "label"])
+        return pd.DataFrame(columns=["path", "kic_id", "label", "path_local"])
     files = [f for f in os.listdir(FOLDED_DIR) if f.endswith(".csv")]
     records = []
     for fname in files:
@@ -328,7 +447,14 @@ def load_folded_index() -> pd.DataFrame:
             kic_id = parts[0].replace("KIC_", "")
             try:
                 label = int(parts[1])
-                records.append({"path": os.path.join(FOLDED_DIR, fname), "kic_id": kic_id, "label": label})
+                global_path = os.path.join(FOLDED_DIR, fname)
+                local_path  = os.path.join(FOLDED_LOCAL_DIR, fname)
+                records.append({
+                    "path":       global_path,
+                    "kic_id":     kic_id,
+                    "label":      label,
+                    "path_local": local_path if os.path.exists(local_path) else None,
+                })
             except ValueError:
                 continue
     return pd.DataFrame(records)
@@ -342,6 +468,10 @@ if __name__ == "__main__":
         help="'catalog': pliega positivos con efemeris NEA (default). "
              "'bls': pliega positivos con BLS — training refleja inferencia real.",
     )
+    parser.add_argument(
+        "--no-local", action="store_true",
+        help="Si está, NO genera la vista local (folded_local/). Por defecto sí.",
+    )
     args = parser.parse_args()
 
     pos_csv = os.path.join(RAW_DIR, "labels_positive.csv")
@@ -353,15 +483,22 @@ if __name__ == "__main__":
         exit(1)
 
     os.makedirs(FOLDED_DIR, exist_ok=True)
+    if not args.no_local:
+        os.makedirs(FOLDED_LOCAL_DIR, exist_ok=True)
+
     pos_df = pd.read_csv(pos_csv)
 
     neg_csv = os.path.join(RAW_DIR, "labels_negative.csv")
     neg_df = pd.read_csv(neg_csv) if os.path.exists(neg_csv) else None
 
-    process_positives(pos_df, use_bls=(args.mode == "bls"))
-    process_negatives(neg_df)
+    process_positives(pos_df, use_bls=(args.mode == "bls"),
+                      compute_local=not args.no_local)
+    process_negatives(neg_df, compute_local=not args.no_local)
 
     index = load_folded_index()
     print(f"\nTotal plegados: {len(index)}")
     if len(index) > 0:
         print(index["label"].value_counts().to_string())
+        if "path_local" in index.columns:
+            n_local = int(index["path_local"].notna().sum())
+            print(f"Con vista local: {n_local}/{len(index)}")

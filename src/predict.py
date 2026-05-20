@@ -26,7 +26,8 @@ warnings.filterwarnings("ignore")
 
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier
-from preprocess_fold import (normalize_robust, fold_to_bins, find_tls_periods,
+from preprocess_fold import (normalize_robust, fold_to_bins, fold_to_local_view,
+                             find_tls_periods, find_bls_period_t0_duration,
                              refine_period_candidates, has_secondary_eclipse)
 from dataset_fold import _transit_width_fraction
 from pipeline import download_and_clean
@@ -59,12 +60,14 @@ def load_model() -> FoldedTransitClassifier:
             cv = json.load(f)
         cfg = cv.get("best_config", {})
         hidden_size = cfg.get("hidden_size", 32)
-        dropout = cfg.get("dropout", 0.3)
-        print(f"Usando best_model_cv.pth (hidden={hidden_size}, dropout={dropout})")
-        model = FoldedTransitClassifier(hidden_size=hidden_size, dropout=dropout).to(DEVICE)
+        dropout     = cfg.get("dropout", 0.3)
+        use_local   = bool(cv.get("use_local_view", False))
+        print(f"Usando best_model_cv.pth (hidden={hidden_size}, dropout={dropout}, local_view={use_local})")
+        model = FoldedTransitClassifier(hidden_size=hidden_size, dropout=dropout,
+                                         use_local_view=use_local).to(DEVICE)
         model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE))
     elif os.path.exists(MODEL_PATH_FALLBACK):
-        print("Usando best_model_fold.pth (fallback)")
+        print("Usando best_model_fold.pth (fallback, sin vista local)")
         model = FoldedTransitClassifier().to(DEVICE)
         model.load_state_dict(torch.load(MODEL_PATH_FALLBACK, map_location=DEVICE))
     else:
@@ -82,14 +85,22 @@ def download_lightcurve(star_id: str, mission: str) -> tuple[np.ndarray, np.ndar
 
 
 @torch.no_grad()
-def predict_star(model: FoldedTransitClassifier, folded_flux: np.ndarray) -> float:
-    """Retorna la probabilidad (0-1) de que la estrella tenga un planeta en tránsito."""
+def predict_star(model: FoldedTransitClassifier, folded_flux: np.ndarray,
+                 local_flux: np.ndarray | None = None) -> float:
+    """Retorna la probabilidad (0-1) de que la estrella tenga un planeta en tránsito.
+    Si el modelo tiene use_local_view=True, requiere local_flux."""
     flux_norm = normalize_robust(folded_flux)
-    x = torch.tensor(flux_norm, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(DEVICE)
+    x  = torch.tensor(flux_norm, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(DEVICE)
     sf = torch.tensor([_transit_width_fraction(flux_norm)], dtype=torch.float32).to(DEVICE)
-    logit = model(x, sf)
-    prob = torch.sigmoid(logit).item()
-    return prob
+    if getattr(model, "use_local_view", False):
+        if local_flux is None:
+            return 0.0  # sin vista local disponible; el modelo no puede predecir
+        local_norm = normalize_robust(local_flux)
+        xl = torch.tensor(local_norm, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(DEVICE)
+        logit = model(x, sf, x_local=xl)
+    else:
+        logit = model(x, sf)
+    return torch.sigmoid(logit).item()
 
 
 def analyze_star(name: str, star_id: str, mission: str,
@@ -123,6 +134,7 @@ def analyze_star(name: str, star_id: str, mission: str,
     print(f"        Candidatos refinados: {[f'{p:.3f}d' for p, _ in candidates]}")
 
     print("  [3/3] Clasificando con el modelo (filtro EB activo)...")
+    needs_local = getattr(model, "use_local_view", False)
     best_prob, best_period, best_folded = 0.0, None, None
     n_eb_rejected = 0
     for period, t0 in candidates:
@@ -133,7 +145,15 @@ def analyze_star(name: str, star_id: str, mission: str,
         if has_secondary_eclipse(folded):
             n_eb_rejected += 1
             continue
-        prob = predict_star(model, folded)
+        # Si el modelo necesita vista local, estimamos duración con BLS y la generamos.
+        local = None
+        if needs_local:
+            est = find_bls_period_t0_duration(time, flux)
+            duration_days = est[2] if est is not None else None
+            if duration_days is not None:
+                local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
+                                            duration_days=duration_days)
+        prob = predict_star(model, folded, local_flux=local)
         if prob > best_prob:
             best_prob, best_period, best_folded = prob, period, folded
     if n_eb_rejected:
