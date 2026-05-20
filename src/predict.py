@@ -29,6 +29,10 @@ from model_fold import FoldedTransitClassifier
 from preprocess_fold import (normalize_robust, fold_to_bins, find_tls_periods,
                              refine_period_candidates, has_secondary_eclipse)
 from dataset_fold import _transit_width_fraction
+from pipeline import download_and_clean
+from seed import set_seed
+
+set_seed(42)
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
 MODEL_PATH = os.path.join(MODELS_DIR, "best_model_cv.pth")
@@ -73,48 +77,8 @@ def load_model() -> FoldedTransitClassifier:
 
 
 def download_lightcurve(star_id: str, mission: str) -> tuple[np.ndarray, np.ndarray] | None:
-    """Descarga y preprocesa la curva de luz. Retorna (time, flux) o None."""
-    try:
-        results = lk.search_lightcurve(star_id, mission=mission, exptime="long")
-        if len(results) == 0:
-            # Intentar sin filtrar cadencia
-            results = lk.search_lightcurve(star_id, mission=mission)
-        if len(results) == 0:
-            print(f"    Sin resultados para {star_id} ({mission})")
-            return None
-
-        lc_collection = results.download_all(quality_bitmask="default")
-        lc = lc_collection.stitch() if hasattr(lc_collection, "stitch") else lc_collection[0]
-    except Exception as e:
-        print(f"    Error descargando {star_id}: {e}")
-        return None
-
-    lc = lc.remove_nans()
-    if len(lc) < 200:
-        print(f"    Muy pocos puntos: {len(lc)}")
-        return None
-
-    try:
-        lc = lc.flatten(window_length=401)
-    except Exception:
-        pass
-
-    flux = lc.flux.value.astype(np.float64)
-    median = np.nanmedian(flux)
-    if median == 0 or not np.isfinite(median):
-        return None
-    flux = flux / median
-
-    median_f = np.nanmedian(flux)
-    std_f = np.nanstd(flux)
-    mask = np.abs(flux - median_f) <= 5 * std_f
-    time = lc.time.value[mask]
-    flux = flux[mask]
-
-    if len(flux) < 200:
-        return None
-
-    return time.astype(np.float64), flux.astype(np.float64)
+    """Wrapper sobre pipeline.download_and_clean — mantenido por compatibilidad."""
+    return download_and_clean(star_id, mission=mission, verbose=True)
 
 
 @torch.no_grad()

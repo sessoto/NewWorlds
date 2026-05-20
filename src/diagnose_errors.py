@@ -1,0 +1,295 @@
+"""
+Diagnóstico de errores sobre el test set.
+
+Reconstruye el split de test (mismo random_state=42 que el entrenamiento),
+corre inferencia con el mejor modelo y categoriza falsos negativos (FN) y
+falsos positivos (FP) cruzando con metadatos de NEA:
+  - koi_period: para detectar fallas en órbitas largas vs cortas
+  - koi_depth:  para detectar fallas en tránsitos poco profundos
+  - koi_prad:   para detectar fallas en planetas pequeños vs grandes
+
+Output:
+  - results/error_analysis.json
+  - Tabla por consola con modo de falla dominante
+
+Uso:
+    python src/diagnose_errors.py
+    python src/diagnose_errors.py --threshold 0.5
+"""
+
+import os
+import sys
+import json
+import argparse
+import warnings
+from io import StringIO
+
+import numpy as np
+import pandas as pd
+import requests
+import torch
+
+warnings.filterwarnings("ignore")
+
+sys.path.insert(0, os.path.dirname(__file__))
+from model_fold import FoldedTransitClassifier
+from dataset_fold import build_datasets, make_loaders
+from preprocess_fold import load_folded_index
+from seed import set_seed
+
+set_seed(42)
+
+MODELS_DIR  = os.path.join(os.path.dirname(__file__), "..", "models")
+RESULTS_DIR = os.path.join(os.path.dirname(__file__), "..", "results")
+NEA_TAP     = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
+DEVICE      = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def load_best_model() -> FoldedTransitClassifier:
+    cv_path     = os.path.join(MODELS_DIR, "cv_results.json")
+    model_path  = os.path.join(MODELS_DIR, "best_model_cv.pth")
+    fallback    = os.path.join(MODELS_DIR, "best_model_fold.pth")
+
+    if os.path.exists(model_path) and os.path.exists(cv_path):
+        with open(cv_path) as f:
+            cfg = json.load(f).get("best_config", {})
+        model = FoldedTransitClassifier(
+            hidden_size=cfg.get("hidden_size", 32),
+            dropout=cfg.get("dropout", 0.3),
+        ).to(DEVICE)
+        model.load_state_dict(torch.load(model_path, map_location=DEVICE))
+        print(f"Modelo: best_model_cv.pth (hidden={cfg.get('hidden_size',32)}, dropout={cfg.get('dropout',0.3)})")
+    elif os.path.exists(fallback):
+        model = FoldedTransitClassifier().to(DEVICE)
+        model.load_state_dict(torch.load(fallback, map_location=DEVICE))
+        print("Modelo: best_model_fold.pth (fallback)")
+    else:
+        raise FileNotFoundError("No hay modelo entrenado. Ejecuta train_cv.py primero.")
+    model.eval()
+    return model
+
+
+@torch.no_grad()
+def predict_test_set(model: FoldedTransitClassifier, test_loader) -> tuple[np.ndarray, np.ndarray, list]:
+    """Retorna (probs, labels, records). records preserva kic_id y path."""
+    all_logits, all_labels = [], []
+    for x, y, sf in test_loader:
+        x, sf = x.to(DEVICE), sf.to(DEVICE)
+        all_logits.extend(model(x, sf).cpu().numpy().tolist())
+        all_labels.extend(y.numpy().tolist())
+    probs = 1.0 / (1.0 + np.exp(-np.array(all_logits, dtype=np.float64)))
+    return probs, np.array(all_labels), test_loader.dataset.records
+
+
+def fetch_nea_metadata(kepids: list[int]) -> pd.DataFrame:
+    """Consulta NEA para obtener koi_period, koi_depth, koi_prad de cada kepid."""
+    if not kepids:
+        return pd.DataFrame()
+    ids = ", ".join(str(k) for k in sorted(set(kepids)))
+    sql = f"""
+        SELECT kepid, koi_period, koi_depth, koi_prad, koi_duration,
+               koi_disposition, koi_score, koi_model_snr
+        FROM cumulative
+        WHERE kepid IN ({ids})
+    """
+    try:
+        r = requests.get(NEA_TAP, params={"query": sql.strip(), "format": "csv"}, timeout=60)
+        r.raise_for_status()
+        df = pd.read_csv(StringIO(r.text))
+        # Si una estrella tiene varios KOIs, quedarnos con el más confiable
+        if "koi_score" in df.columns:
+            df = df.sort_values("koi_score", ascending=False).drop_duplicates(subset=["kepid"])
+        else:
+            df = df.drop_duplicates(subset=["kepid"])
+        df["kepid"] = df["kepid"].astype(int)
+        return df
+    except Exception as e:
+        print(f"  Advertencia: NEA query falló ({e}). Continuando sin metadatos.")
+        return pd.DataFrame(columns=["kepid", "koi_period", "koi_depth", "koi_prad",
+                                      "koi_duration", "koi_disposition", "koi_score", "koi_model_snr"])
+
+
+def categorize(meta: pd.Series) -> dict:
+    """Asigna bins por período, profundidad y radio planetario."""
+    cat = {}
+
+    # Período (días)
+    p = meta.get("koi_period")
+    if pd.isna(p):
+        cat["period_bin"] = "unknown"
+    elif p < 5:
+        cat["period_bin"] = "muy_corto (<5d)"
+    elif p < 20:
+        cat["period_bin"] = "corto (5-20d)"
+    elif p < 100:
+        cat["period_bin"] = "medio (20-100d)"
+    else:
+        cat["period_bin"] = "largo (>100d)"
+
+    # Profundidad (ppm)
+    d = meta.get("koi_depth")
+    if pd.isna(d):
+        cat["depth_bin"] = "unknown"
+    elif d < 200:
+        cat["depth_bin"] = "muy_baja (<200ppm)"
+    elif d < 1000:
+        cat["depth_bin"] = "baja (200-1000ppm)"
+    elif d < 5000:
+        cat["depth_bin"] = "media (1-5kppm)"
+    else:
+        cat["depth_bin"] = "alta (>5kppm)"
+
+    # Radio planetario (R_earth)
+    r = meta.get("koi_prad")
+    if pd.isna(r):
+        cat["radius_bin"] = "unknown"
+    elif r < 1.5:
+        cat["radius_bin"] = "tierra (<1.5R)"
+    elif r < 4:
+        cat["radius_bin"] = "super-tierra (1.5-4R)"
+    elif r < 10:
+        cat["radius_bin"] = "neptuno (4-10R)"
+    else:
+        cat["radius_bin"] = "jupiter (>10R)"
+
+    # SNR del catálogo (criterio Kepler DR25)
+    snr = meta.get("koi_model_snr")
+    if pd.isna(snr):
+        cat["snr_bin"] = "unknown"
+    elif snr < 10:
+        cat["snr_bin"] = "muy_bajo (<10)"
+    elif snr < 25:
+        cat["snr_bin"] = "bajo (10-25)"
+    else:
+        cat["snr_bin"] = "alto (>25)"
+
+    return cat
+
+
+def summarize_errors(errors: list[dict], label: str) -> dict:
+    """Calcula distribución por bin para una lista de errores."""
+    if not errors:
+        return {"count": 0, "distributions": {}}
+
+    df = pd.DataFrame(errors)
+    out = {"count": len(errors), "distributions": {}}
+    for col in ["period_bin", "depth_bin", "radius_bin", "snr_bin"]:
+        counts = df[col].value_counts().to_dict()
+        out["distributions"][col] = counts
+    return out
+
+
+def print_table(title: str, summary: dict):
+    print(f"\n{'='*55}")
+    print(f"  {title}  (n={summary['count']})")
+    print('='*55)
+    if summary["count"] == 0:
+        print("  Ninguno.")
+        return
+    for dim, counts in summary["distributions"].items():
+        print(f"\n  Por {dim}:")
+        total = sum(counts.values())
+        for k, v in sorted(counts.items(), key=lambda x: -x[1]):
+            pct = 100 * v / total
+            bar = "█" * int(pct / 3)
+            print(f"    {k:<28} {v:>4} ({pct:5.1f}%) {bar}")
+
+
+def main(threshold: float = 0.5):
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+
+    # 1. Reconstruir el split de test
+    index = load_folded_index()
+    if len(index) == 0:
+        print("ERROR: data/folded/ vacío.")
+        return
+
+    train_ds, val_ds, test_ds = build_datasets(index)
+    _, _, test_loader = make_loaders(train_ds, val_ds, test_ds, batch_size=16)
+    print(f"Test set: {len(test_ds)} curvas")
+
+    # 2. Inferencia
+    model = load_best_model()
+    probs, labels, records = predict_test_set(model, test_loader)
+    preds = (probs >= threshold).astype(int)
+
+    from sklearn.metrics import roc_auc_score
+    auc = roc_auc_score(labels, probs)
+    print(f"AUC: {auc:.4f}  |  Threshold: {threshold}")
+
+    # 3. Categorizar errores
+    fn_records = []  # label=1, pred=0
+    fp_records = []  # label=0, pred=1
+    for i, rec in enumerate(records):
+        if labels[i] == 1 and preds[i] == 0:
+            fn_records.append({"kepid": int(rec["kic_id"]), "prob": float(probs[i])})
+        elif labels[i] == 0 and preds[i] == 1:
+            fp_records.append({"kepid": int(rec["kic_id"]), "prob": float(probs[i])})
+
+    print(f"\nFN: {len(fn_records)}  |  FP: {len(fp_records)}")
+
+    # 4. Cruzar con NEA
+    all_kepids = [r["kepid"] for r in fn_records + fp_records]
+    print(f"\nConsultando NEA para {len(set(all_kepids))} kepids únicos...")
+    nea = fetch_nea_metadata(all_kepids)
+    nea_by_kepid = nea.set_index("kepid").to_dict("index") if not nea.empty else {}
+
+    fn_categorized, fp_categorized = [], []
+    for r in fn_records:
+        meta = pd.Series(nea_by_kepid.get(r["kepid"], {}))
+        fn_categorized.append({**r, **categorize(meta),
+                                "koi_period": meta.get("koi_period"),
+                                "koi_depth": meta.get("koi_depth"),
+                                "koi_prad": meta.get("koi_prad"),
+                                "koi_disposition": meta.get("koi_disposition")})
+    for r in fp_records:
+        meta = pd.Series(nea_by_kepid.get(r["kepid"], {}))
+        fp_categorized.append({**r, **categorize(meta),
+                                "koi_period": meta.get("koi_period"),
+                                "koi_depth": meta.get("koi_depth"),
+                                "koi_prad": meta.get("koi_prad"),
+                                "koi_disposition": meta.get("koi_disposition")})
+
+    fn_summary = summarize_errors(fn_categorized, "Falsos Negativos")
+    fp_summary = summarize_errors(fp_categorized, "Falsos Positivos")
+
+    print_table("FALSOS NEGATIVOS  (planeta perdido)", fn_summary)
+    print_table("FALSOS POSITIVOS  (alarma falsa)", fp_summary)
+
+    # 5. Modo de falla dominante
+    print(f"\n{'='*55}")
+    print("  MODO DE FALLA DOMINANTE")
+    print('='*55)
+    for name, summary in [("FN", fn_summary), ("FP", fp_summary)]:
+        if summary["count"] == 0:
+            continue
+        print(f"\n  {name}:")
+        for dim, counts in summary["distributions"].items():
+            top = max(counts.items(), key=lambda x: x[1])
+            pct = 100 * top[1] / summary["count"]
+            print(f"    {dim:<14} → {top[0]:<28} ({pct:.0f}%)")
+
+    # 6. Guardar JSON
+    output = {
+        "threshold": threshold,
+        "auc": auc,
+        "n_test": int(len(labels)),
+        "n_fn": fn_summary["count"],
+        "n_fp": fp_summary["count"],
+        "fn_distributions": fn_summary["distributions"],
+        "fp_distributions": fp_summary["distributions"],
+        "fn_detail": fn_categorized,
+        "fp_detail": fp_categorized,
+    }
+    out_path = os.path.join(RESULTS_DIR, "error_analysis.json")
+    with open(out_path, "w") as f:
+        json.dump(output, f, indent=2, default=str)
+    print(f"\nGuardado: {out_path}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--threshold", type=float, default=0.5,
+                        help="Umbral de decisión (default: 0.5)")
+    args = parser.parse_args()
+    main(threshold=args.threshold)

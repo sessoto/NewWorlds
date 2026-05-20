@@ -1,16 +1,22 @@
 """
 Preprocesa curvas de luz: descarga vía lightkurve, normalización,
 detrending suave y exportación a CSV.
+
+La descarga y limpieza se delega a pipeline.download_and_clean para que
+el mismo código se use en training e inferencia (evita divergencia).
 """
 
 import os
 import warnings
+import sys
 import numpy as np
 import pandas as pd
-import lightkurve as lk
 from tqdm import tqdm
 
 warnings.filterwarnings("ignore")
+
+sys.path.insert(0, os.path.dirname(__file__))
+from pipeline import download_and_clean
 
 RAW_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "raw")
 PROCESSED_DIR = os.path.join(os.path.dirname(__file__), "..", "data", "processed")
@@ -21,44 +27,10 @@ def preprocess_lightcurve(kic_id: int, mission: str = "Kepler") -> pd.DataFrame 
     Descarga, normaliza y limpia la curva de luz de una estrella Kepler.
     Retorna DataFrame (time, flux) o None si falla.
     """
-    try:
-        results = lk.search_lightcurve(f"KIC {kic_id}", mission=mission, exptime="long")
-        if len(results) == 0:
-            return None
-        # Descargar todos los trimestres disponibles y unirlos
-        lc_collection = results.download_all()
-        lc = lc_collection.stitch()
-    except Exception as e:
-        print(f"  Error descargando KIC {kic_id}: {e}")
+    result = download_and_clean(f"KIC {kic_id}", mission=mission, verbose=False)
+    if result is None:
         return None
-
-    lc = lc.remove_nans()
-    if len(lc) < 200:
-        return None
-
-    # Detrending suave: elimina variabilidad estelar lenta y sistemáticas del instrumento
-    try:
-        lc_flat = lc.flatten(window_length=401)
-    except Exception:
-        lc_flat = lc
-
-    # Normalizar: flujo centrado en 1.0 (los tránsitos aparecen como caídas por debajo de 1.0)
-    flux = lc_flat.flux.value.astype(np.float64)
-    median = np.nanmedian(flux)
-    if median == 0 or not np.isfinite(median):
-        return None
-    flux = flux / median
-
-    # Sigma-clipping manual: descarta puntos a más de 5σ de la mediana
-    median_f = np.nanmedian(flux)
-    std_f = np.nanstd(flux)
-    mask = np.abs(flux - median_f) <= 5 * std_f
-    time = lc.time.value[mask]
-    flux = flux[mask]
-
-    if len(flux) < 200:
-        return None
-
+    time, flux = result
     return pd.DataFrame({"time": time.astype(np.float32), "flux": flux.astype(np.float32)})
 
 

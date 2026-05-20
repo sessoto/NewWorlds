@@ -66,14 +66,33 @@ class FoldedTransitDataset(Dataset):
         return np.roll(flux, shift).astype(np.float32)
 
 
+def _group_stratified_split(records: list[dict], test_size: float, random_state: int):
+    """
+    Split por kepid (group) preservando estratificación por label.
+    Garantiza que el mismo kepid nunca aparezca en train Y test (evita leakage
+    cuando una estrella tiene múltiples planetas y los registros se duplican).
+    """
+    df = pd.DataFrame(records)
+    # Asumimos label consistente por kepid (cada estrella es 0 o 1, no ambas).
+    by_kepid = df.groupby("kic_id", as_index=False)["label"].first()
+    train_kepids, test_kepids = train_test_split(
+        by_kepid["kic_id"].tolist(),
+        test_size=test_size,
+        stratify=by_kepid["label"].tolist(),
+        random_state=random_state,
+    )
+    test_set = set(test_kepids)
+    train = [r for r in records if r["kic_id"] not in test_set]
+    test  = [r for r in records if r["kic_id"] in test_set]
+    return train, test
+
+
 def build_datasets(index_df: pd.DataFrame, val_size: float = 0.15, test_size: float = 0.15):
     records = index_df.to_dict("records")
-    labels = index_df["label"].tolist()
 
-    train_val, test = train_test_split(records, test_size=test_size, stratify=labels, random_state=42)
-    labels_tv = [r["label"] for r in train_val]
+    train_val, test = _group_stratified_split(records, test_size=test_size, random_state=42)
     val_ratio = val_size / (1 - test_size)
-    train, val = train_test_split(train_val, test_size=val_ratio, stratify=labels_tv, random_state=42)
+    train, val      = _group_stratified_split(train_val, test_size=val_ratio, random_state=42)
 
     return (
         FoldedTransitDataset(train, augment=True),

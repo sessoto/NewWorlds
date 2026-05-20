@@ -25,17 +25,20 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from torch.utils.data import DataLoader
-from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.model_selection import StratifiedGroupKFold, train_test_split
 from sklearn.metrics import roc_auc_score, classification_report
 from tqdm import tqdm
 
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier, count_parameters
-from dataset_fold import FoldedTransitDataset, collate_fn
+from dataset_fold import FoldedTransitDataset, collate_fn, _group_stratified_split
 from preprocess_fold import load_folded_index
+from seed import set_seed
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+set_seed(42)
 
 EPOCHS = 50
 BATCH_SIZE = 16
@@ -68,8 +71,8 @@ def _pos_weight(records: list) -> torch.Tensor:
 
 
 def train_model(train_records: list, val_records: list, config: dict,
-                verbose: bool = False) -> tuple[float, nn.Module]:
-    """Entrena un modelo con la config dada. Retorna (best_val_auc, modelo)."""
+                verbose: bool = False) -> tuple[float, nn.Module, dict]:
+    """Entrena un modelo con la config dada. Retorna (best_val_auc, modelo, history)."""
     train_loader = _make_loader(train_records, augment=True)
     val_loader = _make_loader(val_records, augment=False)
 
@@ -87,9 +90,11 @@ def train_model(train_records: list, val_records: list, config: dict,
     best_auc = 0.0
     best_state = None
     no_improve = 0
+    history = {"train_loss": [], "val_loss": [], "val_auc": []}
 
     for epoch in range(1, EPOCHS + 1):
         model.train()
+        epoch_train_loss = 0.0
         for x, y, sf in train_loader:
             x, y, sf = x.to(DEVICE), y.to(DEVICE), sf.to(DEVICE)
             optimizer.zero_grad()
@@ -97,6 +102,8 @@ def train_model(train_records: list, val_records: list, config: dict,
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
+            epoch_train_loss += loss.item()
+        epoch_train_loss /= max(len(train_loader), 1)
 
         model.eval()
         all_logits, all_labels = [], []
@@ -108,16 +115,21 @@ def train_model(train_records: list, val_records: list, config: dict,
                 val_loss += criterion_eval(logits, y).item()
                 all_logits.extend(logits.cpu().numpy())
                 all_labels.extend(y.cpu().numpy())
+        val_loss /= max(len(val_loader), 1)
 
-        scheduler.step(val_loss / len(val_loader))
+        scheduler.step(val_loss)
         probs = 1.0 / (1.0 + np.exp(-np.array(all_logits)))
         try:
             auc = roc_auc_score(all_labels, probs)
         except ValueError:
             auc = 0.5
 
+        history["train_loss"].append(epoch_train_loss)
+        history["val_loss"].append(val_loss)
+        history["val_auc"].append(auc)
+
         if verbose:
-            print(f"  Época {epoch:3d} | AUC val={auc:.4f}{' *' if auc > best_auc else ''}")
+            print(f"  Época {epoch:3d} | loss train={epoch_train_loss:.4f} val={val_loss:.4f} | AUC val={auc:.4f}{' *' if auc > best_auc else ''}")
 
         if auc > best_auc:
             best_auc = auc
@@ -131,18 +143,20 @@ def train_model(train_records: list, val_records: list, config: dict,
 
     if best_state is not None:
         model.load_state_dict({k: v.to(DEVICE) for k, v in best_state.items()})
-    return best_auc, model
+    return best_auc, model, history
 
 
 def evaluate_config(records: list, labels: list, config: dict, n_folds: int) -> tuple[float, list]:
-    """Evalúa una configuración con k-fold CV. Retorna (auc_promedio, [auc_por_fold])."""
-    skf = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=42)
+    """Evalúa una configuración con StratifiedGroupKFold (agrupado por kepid).
+    Retorna (auc_promedio, [auc_por_fold])."""
+    groups = [r["kic_id"] for r in records]
+    skf = StratifiedGroupKFold(n_splits=n_folds, shuffle=True, random_state=42)
     fold_aucs = []
 
-    for train_idx, val_idx in skf.split(records, labels):
+    for train_idx, val_idx in skf.split(records, labels, groups=groups):
         train_rec = [records[i] for i in train_idx]
         val_rec = [records[i] for i in val_idx]
-        auc, _ = train_model(train_rec, val_rec, config, verbose=False)
+        auc, _, _ = train_model(train_rec, val_rec, config, verbose=False)
         fold_aucs.append(round(auc, 4))
 
     return float(np.mean(fold_aucs)), fold_aucs
@@ -193,13 +207,13 @@ def main(n_iter: int = 20, n_folds: int = 5):
     print(f"Dataset plegado: {len(index)} curvas")
     print(index["label"].value_counts().to_string())
 
-    # Test set fijo — separado antes de cualquier CV
+    # Test set fijo — separado antes de cualquier CV, agrupado por kepid para
+    # que ningún kepid aparezca en train Y test.
     records = index.to_dict("records")
-    labels = index["label"].tolist()
-    train_val_rec, test_rec, train_val_lab, _ = train_test_split(
-        records, labels, test_size=0.15, stratify=labels, random_state=42
-    )
+    train_val_rec, test_rec = _group_stratified_split(records, test_size=0.15, random_state=42)
+    train_val_lab = [r["label"] for r in train_val_rec]
     print(f"\nTrain+Val: {len(train_val_rec)} | Test (fijo): {len(test_rec)}")
+    print(f"  kepids únicos train+val: {len(set(r['kic_id'] for r in train_val_rec))} | test: {len(set(r['kic_id'] for r in test_rec))}")
     print(f"Dispositivo: {DEVICE}\n")
     print(f"Iniciando random search: {n_iter} configuraciones × {n_folds} folds")
     print("=" * 60)
@@ -234,7 +248,9 @@ def main(n_iter: int = 20, n_folds: int = 5):
         print(f"  {rank:2d}. AUC={r['mean_auc']:.4f} ± {r['std_auc']:.4f} | {r['config']}{marker}")
 
     print(f"\nReentrenando la mejor configuración sobre todos los datos train+val...")
-    _, best_model = train_model(train_val_rec, test_rec, best["config"], verbose=True)
+    best_val_auc, best_model, best_history = train_model(
+        train_val_rec, test_rec, best["config"], verbose=True
+    )
 
     test_auc, test_probs, test_labels = evaluate_test(best_model, test_rec)
     print(f"\nAUC en test: {test_auc:.4f}")
@@ -256,6 +272,18 @@ def main(n_iter: int = 20, n_folds: int = 5):
             "all_results": cv_results,
         }, f, indent=2)
     print("Resultados guardados en models/cv_results.json")
+
+    # Sincroniza history_fold.json con el reentreno final para que el dashboard
+    # (1_Curvas.py) muestre las curvas del modelo realmente persistido en
+    # best_model_cv.pth, en lugar de las del último train_fold.py independiente.
+    with open(os.path.join(MODELS_DIR, "history_fold.json"), "w") as f:
+        json.dump({
+            **best_history,
+            "best_auc": best_val_auc,
+            "test_auc": test_auc,
+            "source": "train_cv.py (reentreno final)",
+        }, f, indent=2)
+    print("History sincronizado en models/history_fold.json")
 
     save_results_plot(cv_results)
     print("Gráfico guardado en models/cv_search.png")

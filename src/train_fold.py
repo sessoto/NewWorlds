@@ -19,9 +19,12 @@ sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier, count_parameters
 from dataset_fold import build_datasets, make_loaders
 from preprocess_fold import load_folded_index
+from seed import set_seed
 
 MODELS_DIR = os.path.join(os.path.dirname(__file__), "..", "models")
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+set_seed(42)
 
 
 def train_epoch(model, loader, optimizer, criterion):
