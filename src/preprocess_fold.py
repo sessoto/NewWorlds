@@ -337,19 +337,30 @@ def _save_local_view(local: np.ndarray, fname: str):
 
 
 def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
-                      compute_local: bool = True):
+                      compute_local: bool = True, use_tls: bool = False,
+                      limit: int | None = None):
     """
     Pliega cada CSV positivo.
     use_bls=False (default): usa koi_period/koi_time0bk del catálogo NEA.
-    use_bls=True: usa BLS igual que los negativos.
+    use_bls=True: usa búsqueda de período igual que los negativos.
+    use_tls=True (solo con use_bls=True): usa TLS en lugar de BLS — más preciso
+        pero ~22 min/star. Para 678 positivos = ~250 horas. Idempotente (Ctrl-C
+        seguro).
     compute_local: si True (default), también guarda la vista local en folded_local/.
+    limit: si se pasa, procesar solo los primeros N archivos (útil para bloques).
     """
     mode_str = "BLS (modo inferencia)" if use_bls else "efemeris del catálogo"
+    if use_bls and use_tls:
+        mode_str = "TLS (modo inferencia, +250h)"
     print(f"Procesando positivos (con planeta) — {mode_str}{'+local' if compute_local else ''}...")
     files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label1.csv")]
+    if limit is not None:
+        files = files[:limit]
+        print(f"  Limitado a primeros {limit} archivos (bloque)")
     ok, fail, local_ok = 0, 0, 0
 
     pos_lookup = pos_catalog.set_index("kepid").to_dict("index") if not use_bls else {}
+    period_finder = find_tls_period_t0_duration if use_tls else find_bls_period_t0_duration
 
     for fname in tqdm(files, desc=f"positivos ({mode_str.split()[0]})"):
         out_path       = os.path.join(FOLDED_DIR, fname)
@@ -373,7 +384,7 @@ def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
 
         # Determinar (period, t0, duration_days)
         if use_bls:
-            res = find_bls_period_t0_duration(time, flux)
+            res = period_finder(time, flux)
             if res is None:
                 fail += 1
                 continue
@@ -413,15 +424,21 @@ def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
 
 
 def process_negatives(neg_catalog: pd.DataFrame | None = None,
-                      compute_local: bool = True):
+                      compute_local: bool = True, use_tls: bool = False,
+                      limit: int | None = None):
     """Pliega cada CSV negativo (global + local view opcional).
     Si neg_catalog tiene koi_period para ese kepid, usa la efemeris conocida (FP KOI).
-    Si no, corre BLS para encontrar el período dominante (no-KOI clásico).
-    En ambos casos, la duración para la vista local se estima vía BLS.
+    Si no, corre búsqueda de período (TLS si use_tls=True, sino BLS).
+    En ambos casos, la duración para la vista local se estima con la misma función.
     """
     print("\nProcesando negativos (sin planeta)...")
     files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith("_label0.csv")]
-    ok, fail, used_ephem, used_bls, local_ok = 0, 0, 0, 0, 0
+    if limit is not None:
+        files = files[:limit]
+        print(f"  Limitado a primeros {limit} archivos (bloque)")
+    ok, fail, used_ephem, used_search, local_ok = 0, 0, 0, 0, 0
+    period_finder = find_tls_period_t0_duration if use_tls else find_bls_period_t0_duration
+    finder_name   = "TLS" if use_tls else "BLS"
 
     ephem_lookup = {}
     if neg_catalog is not None and "koi_period" in neg_catalog.columns:
@@ -460,19 +477,19 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None,
         if kepid in ephem_lookup:
             period, t0 = ephem_lookup[kepid]
             used_ephem += 1
-            # Duración no está en el catálogo de negativos → estimar con BLS si la
-            # necesitamos para la vista local.
+            # Duración no está en el catálogo de negativos → estimar con period_finder
+            # si la necesitamos para la vista local.
             if need_local:
-                res = find_bls_period_t0_duration(time, flux)
+                res = period_finder(time, flux)
                 if res is not None:
                     duration_days = res[2]
         else:
-            res = find_bls_period_t0_duration(time, flux)
+            res = period_finder(time, flux)
             if res is None:
                 fail += 1
                 continue
             period, t0, duration_days = res
-            used_bls += 1
+            used_search += 1
 
         if period is None:
             fail += 1
@@ -499,7 +516,7 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None,
 
     extra = f" | local OK: {local_ok}" if compute_local else ""
     print(f"  Negativos OK: {ok} | Fallaron: {fail} "
-          f"(efemeris: {used_ephem}, BLS: {used_bls}){extra}")
+          f"(efemeris: {used_ephem}, {finder_name}: {used_search}){extra}")
 
 
 def load_folded_index() -> pd.DataFrame:
@@ -534,11 +551,23 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mode", choices=["catalog", "bls"], default="catalog",
         help="'catalog': pliega positivos con efemeris NEA (default). "
-             "'bls': pliega positivos con BLS — training refleja inferencia real.",
+             "'bls': pliega positivos con búsqueda de período — training refleja inferencia real.",
+    )
+    parser.add_argument(
+        "--use-tls", action="store_true",
+        help="En modo --mode bls, usa TLS en lugar de BLS para encontrar el período. "
+             "TLS es mucho más preciso (recall +5-10%% en planetas chicos) pero ~22 min/estrella "
+             "(vs ~10s con BLS) → ~250 horas para 678 positivos. Idempotente: Ctrl-C seguro, "
+             "reanuda saltando archivos ya procesados.",
     )
     parser.add_argument(
         "--no-local", action="store_true",
         help="Si está, NO genera la vista local (folded_local/). Por defecto sí.",
+    )
+    parser.add_argument(
+        "--limit", type=int, default=None,
+        help="Procesar solo los primeros N archivos por clase. Útil para bloques "
+             "(ej: --limit 50 procesa ~50 positivos + ~50 negativos por sesión).",
     )
     args = parser.parse_args()
 
@@ -560,8 +589,10 @@ if __name__ == "__main__":
     neg_df = pd.read_csv(neg_csv) if os.path.exists(neg_csv) else None
 
     process_positives(pos_df, use_bls=(args.mode == "bls"),
-                      compute_local=not args.no_local)
-    process_negatives(neg_df, compute_local=not args.no_local)
+                      compute_local=not args.no_local,
+                      use_tls=args.use_tls, limit=args.limit)
+    process_negatives(neg_df, compute_local=not args.no_local,
+                      use_tls=args.use_tls, limit=args.limit)
 
     index = load_folded_index()
     print(f"\nTotal plegados: {len(index)}")
