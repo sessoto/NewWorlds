@@ -22,41 +22,48 @@ LOCAL_EMBED   = 32   # dimensión del embedding tras la rama local
 
 class FoldedTransitClassifier(nn.Module):
     def __init__(self, hidden_size: int = 32, dropout: float = 0.3,
-                 use_local_view: bool = False):
+                 use_local_view: bool = False,
+                 num_lstm_layers: int = 1,
+                 lstm_internal_dropout: float = 0.0,
+                 conv_channels: tuple = (16, 32),
+                 conv_kernels:  tuple = (5, 3)):
         super().__init__()
         self.use_local_view = use_local_view
+        c1, c2 = conv_channels
+        k1, k2 = conv_kernels
 
         # ---- Rama global ----
         self.conv = nn.Sequential(
-            nn.Conv1d(1, 16, kernel_size=5, padding=2),
+            nn.Conv1d(1,  c1, kernel_size=k1, padding=k1 // 2),
             nn.ReLU(),
             nn.MaxPool1d(2),                  # 200 → 100
-            nn.Conv1d(16, 32, kernel_size=3, padding=1),
+            nn.Conv1d(c1, c2, kernel_size=k2, padding=k2 // 2),
             nn.ReLU(),
             nn.MaxPool1d(2),                  # 100 → 50
         )
         self.lstm = nn.LSTM(
-            input_size=32,
+            input_size=c2,
             hidden_size=hidden_size,
-            num_layers=1,
+            num_layers=num_lstm_layers,
             batch_first=True,
             bidirectional=True,
+            dropout=lstm_internal_dropout if num_lstm_layers > 1 else 0.0,
         )
 
         # ---- Rama local (opcional) ----
         if use_local_view:
             self.conv_local = nn.Sequential(
-                nn.Conv1d(1, 16, kernel_size=5, padding=2),
+                nn.Conv1d(1,  c1, kernel_size=k1, padding=k1 // 2),
                 nn.ReLU(),
                 nn.MaxPool1d(2),               # 61 → 30
-                nn.Conv1d(16, 32, kernel_size=3, padding=1),
+                nn.Conv1d(c1, c2, kernel_size=k2, padding=k2 // 2),
                 nn.ReLU(),
                 nn.MaxPool1d(2),               # 30 → 15
             )
-            # Tras conv local: (B, 32, 15). Flatten → 480 → Linear → LOCAL_EMBED.
+            # Tras conv local: (B, c2, 15). Flatten → c2*15 → Linear → LOCAL_EMBED.
             self.fc_local = nn.Sequential(
                 nn.Flatten(),
-                nn.Linear(32 * 15, LOCAL_EMBED),
+                nn.Linear(c2 * 15, LOCAL_EMBED),
                 nn.ReLU(),
             )
 
