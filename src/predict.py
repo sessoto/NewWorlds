@@ -123,36 +123,32 @@ def analyze_star(name: str, star_id: str, mission: str,
     time, flux = lc_data
     print(f"        {len(flux):,} puntos | tiempo: {time[0]:.1f} – {time[-1]:.1f} días")
 
-    print("  [2/3] Buscando período (SNR-BLS, top-10 + refinamiento)...")
-    candidates = find_tls_periods(time, flux, n_peaks=10)
+    # TLS sobre curva completa (~22 min/star). Para top-3 iterativo serían ~67 min/star.
+    # Default n_peaks=1: una sola corrida TLS — más rápida y suficientemente precisa.
+    print("  [2/3] Buscando período (TLS, ~22 min sobre curva completa)...")
+    candidates = find_tls_periods(time, flux, n_peaks=1)
     if candidates is None:
         print("  FALLÓ: búsqueda de período falló.")
-        result["status"] = "bls_failed"
+        result["status"] = "tls_failed"
         return result, None
-    print(f"        Candidatos coarse: {[f'{p:.3f}d' for p, _ in candidates]}")
-    candidates = refine_period_candidates(time, flux, candidates)
-    print(f"        Candidatos refinados: {[f'{p:.3f}d' for p, _ in candidates]}")
+    print(f"        Candidatos TLS: {[f'P={P:.4f}d dur={dur*24:.1f}h' for P, _, dur in candidates]}")
+    # No hace falta refinement: TLS ya hace búsqueda fina internamente.
 
     print("  [3/3] Clasificando con el modelo (filtro EB activo)...")
     needs_local = getattr(model, "use_local_view", False)
     best_prob, best_period, best_folded = 0.0, None, None
     n_eb_rejected = 0
-    for period, t0 in candidates:
+    for period, t0, duration_days in candidates:
         folded = fold_to_bins(time, flux, period=period, epoch_time=t0, n_bins=N_BINS)
         if folded is None:
             continue
-        # Filtro EB: descarta candidatos con eclipse secundario claro en fase ±0.5
         if has_secondary_eclipse(folded):
             n_eb_rejected += 1
             continue
-        # Si el modelo necesita vista local, estimamos duración con BLS y la generamos.
         local = None
-        if needs_local:
-            est = find_bls_period_t0_duration(time, flux)
-            duration_days = est[2] if est is not None else None
-            if duration_days is not None:
-                local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
-                                            duration_days=duration_days)
+        if needs_local and duration_days is not None:
+            local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
+                                       duration_days=duration_days)
         prob = predict_star(model, folded, local_flux=local)
         if prob > best_prob:
             best_prob, best_period, best_folded = prob, period, folded

@@ -132,7 +132,9 @@ def _bls_period_grid() -> np.ndarray:
 
 
 def find_bls_period(time: np.ndarray, flux: np.ndarray) -> float | None:
-    """Corre BLS y retorna el período de máxima potencia, o None si falla."""
+    """Búsqueda rápida de período con BLS. Para uso en batch preprocess
+    donde TLS (~5 min/estrella) es demasiado lento. Para inferencia
+    per-star, preferir find_tls_period_t0_duration."""
     try:
         lc = lk.LightCurve(time=time, flux=flux)
         pg = lc.to_periodogram(method="bls", period=_bls_period_grid())
@@ -143,7 +145,9 @@ def find_bls_period(time: np.ndarray, flux: np.ndarray) -> float | None:
 
 
 def find_bls_period_t0_duration(time: np.ndarray, flux: np.ndarray) -> tuple[float, float, float] | None:
-    """Corre BLS y retorna (period_dias, t0_dias, duration_dias) o None."""
+    """Búsqueda rápida de (período, T0, duración) con astropy BLS (SNR objective).
+    Para batch preprocess (1000+ estrellas) donde TLS es demasiado lento.
+    Para inferencia, preferir find_tls_period_t0_duration."""
     from astropy.timeseries import BoxLeastSquares
     import astropy.units as u
     try:
@@ -159,32 +163,86 @@ def find_bls_period_t0_duration(time: np.ndarray, flux: np.ndarray) -> tuple[flo
         return None
 
 
-def find_bls_periods(time: np.ndarray, flux: np.ndarray,
-                     n_peaks: int = 5) -> list[float] | None:
-    """Corre BLS y retorna los top n_peaks períodos (sin T0). Mantenido por compatibilidad."""
-    from scipy.signal import find_peaks as _find_peaks
+def find_tls_period_t0_duration(time: np.ndarray, flux: np.ndarray,
+                                 period_min: float = 0.5,
+                                 period_max: float = 300.0,
+                                 stellar_params: dict | None = None,
+                                 ) -> tuple[float, float, float] | None:
+    """
+    Búsqueda de período con TLS (Transit Least Squares, Hippke & Heller 2019).
+    Usa template Mandel-Agol con limb darkening — mejor sensibilidad para
+    planetas chicos y órbitas largas que BLS.
+
+    Args:
+        time, flux: arrays de la curva (días + flujo normalizado por mediana)
+        period_min/period_max: rango de búsqueda en días
+        stellar_params: dict opcional con R_star, M_star, u (limb darkening).
+                        Si se pasa, mejora la precisión del template.
+
+    Retorna (period_días, t0_días, duration_días) o None si falla.
+    """
     try:
-        lc = lk.LightCurve(time=time, flux=flux)
-        pg = lc.to_periodogram(method="bls", period=_bls_period_grid())
-        power = pg.power.value
-        periods = pg.period.value
-
-        peaks, _ = _find_peaks(power, distance=10)
-        if len(peaks) == 0:
-            return [float(pg.period_at_max_power.value)]
-
-        top = peaks[np.argsort(power[peaks])[::-1][:n_peaks]]
-        return [float(periods[i]) for i in top]
+        from transitleastsquares import transitleastsquares
+        kwargs = {
+            "period_min": period_min,
+            "period_max": period_max,
+            "n_transits_min": 2,
+            "show_progress_bar": False,
+        }
+        if stellar_params:
+            kwargs.update(stellar_params)
+        model = transitleastsquares(time, flux)
+        results = model.power(**kwargs)
+        return (float(results.period),
+                float(results.T0),
+                float(results.duration))
     except Exception as e:
-        print(f"    Error BLS: {e}")
+        print(f"    Error TLS: {e}")
         return None
 
 
 def find_tls_periods(time: np.ndarray, flux: np.ndarray,
-                     n_peaks: int = 10) -> list[tuple[float, float]] | None:
+                     n_peaks: int = 5,
+                     period_min: float = 0.5,
+                     period_max: float = 300.0,
+                     ) -> list[tuple[float, float, float]] | None:
     """
-    Búsqueda de períodos con astropy BoxLeastSquares (objetivo SNR).
-    Retorna lista de (period_días, T0_días) ordenada por potencia descendente.
+    Top-N candidatos de período via TLS.
+    Para n_peaks=1: una sola corrida TLS, retorna el mejor (P, T0, duration).
+    Para n_peaks>1: corrida iterativa enmascarando el tránsito encontrado
+    cada vez (lento — ~n_peaks × tiempo de un TLS).
+    Retorna lista de (period_días, T0_días, duration_días) ordenada por SDE descendente.
+    """
+    try:
+        from transitleastsquares import transitleastsquares, transit_mask
+        candidates = []
+        t = time.copy()
+        f = flux.copy()
+        for i in range(max(1, n_peaks)):
+            model = transitleastsquares(t, f)
+            results = model.power(
+                period_min=period_min, period_max=period_max,
+                n_transits_min=2, show_progress_bar=False,
+            )
+            P, T0, dur = float(results.period), float(results.T0), float(results.duration)
+            candidates.append((P, T0, dur))
+            if i + 1 >= n_peaks:
+                break
+            mask = transit_mask(t, P, 2 * dur, T0)
+            f = f.copy()
+            f[mask] = np.nanmedian(f[~mask]) if (~mask).any() else 0.0
+        return candidates
+    except Exception as e:
+        print(f"    Error TLS multi-peak: {e}")
+        return None
+
+
+def _find_bls_periods_legacy(time: np.ndarray, flux: np.ndarray,
+                              n_peaks: int = 10) -> list[tuple[float, float]] | None:
+    """
+    [LEGACY] Búsqueda de períodos con astropy BoxLeastSquares (objetivo SNR).
+    Reemplazado por find_tls_periods (que ahora usa TLS de verdad).
+    Mantenido para fallback opcional si TLS falla o es muy lento.
     """
     from astropy.timeseries import BoxLeastSquares
     import astropy.units as u

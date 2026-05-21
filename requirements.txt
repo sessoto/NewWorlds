@@ -11,4 +11,4 @@ tqdm>=4.65.0
 requests>=2.31.0
 astroquery>=0.4.7
 optuna>=4.0.0
-# transitleastsquares>=1.0.31  # añadir tras instalar MSVC Build Tools en Windows
+transitleastsquares>=1.0.31
