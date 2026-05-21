@@ -756,29 +756,90 @@ def write_estado(doc):
         "Composición: 678 label=1 (positivos), 1100 label=0 (negativos).",
     ])
 
-    heading(doc, "7.5 Métricas esperadas tras reentreno", level=2)
+    heading(doc, "7.5 Métricas obtenidas tras Fase 1 (Optuna + reentreno)", level=2)
     para(doc,
-        "El modelo aún no ha sido reentrenado sobre los datos corregidos. "
-        "La estimación cuantitativa basada en la literatura y el "
-        "diagnóstico empírico es:")
+        "Tras regenerar el dataset con la normalización corregida y ejecutar "
+        "una corrida parcial de Optuna (64 trials de los 100 planificados: "
+        "22 completos y 42 pruneados), se identificó como configuración "
+        "ganadora el trial #44 con AUC CV de 0.9932. Esta configuración fue "
+        "reentrenada sobre el conjunto train+val completo (1501 muestras) y "
+        "evaluada sobre el test set held-out (266 muestras, jamás vistas "
+        "durante búsqueda ni entrenamiento).")
+
+    para(doc, "Resultados sobre el test set:")
     bullets(doc, [
-        "Fix de normalización (6.1): +0.03 a +0.08 AUC test (el cambio con "
-        "mayor impacto esperado, por la magnitud del bug).",
-        "Vista local Astronet (6.3): +0.02 a +0.05 (siguiendo Shallue 2018).",
-        "Clipping asimétrico (6.4): +0.005 a +0.02 (mejora marginal pero "
-        "específica en hot Jupiters de profundidad alta).",
-        "GroupKFold (6.2): -0.02 a -0.04 (caída intencional, refleja un "
-        "AUC más honesto sin leakage entre splits).",
-        "Optuna sobre espacio expandido (6.5): +0.01 a +0.03 sobre random "
-        "search.",
-        "TLS en inferencia (6.6): no afecta AUC de entrenamiento, pero "
-        "aumenta significativamente el recall sobre planetas chicos y "
-        "órbitas largas (literatura reporta +5-10%).",
+        "AUC test: 0.9896",
+        "Recall (planetas detectados correctamente): 97 % — 99 de 102 "
+        "planetas reales detectados; 3 falsos negativos.",
+        "Precision (planetas predichos): 92 % — 9 falsos positivos entre 164 "
+        "negativos del test.",
+        "F1 (clase positiva): 0.94.",
+        "Accuracy global: 95 %.",
     ])
+
     para(doc,
-        "AUC test esperado tras reentreno completo (con GroupKFold honesto): "
-        "entre 0.92 y 0.95. El techo realista considerando todas las mejoras "
-        "del Tier 1 y la búsqueda Bayesiana extendida se sitúa en este rango.")
+        "Comparación con el estado previo a las mejoras documentadas en este "
+        "informe:")
+    bullets(doc, [
+        "AUC test: 0.908 -> 0.9896 (+0.082).",
+        "Recall: 78 % -> 97 % (+19 puntos porcentuales) — la mejora más "
+        "significativa, atribuible principalmente al fix de normalización "
+        "que estaba comprimiendo la señal del tránsito por un factor de 16x.",
+        "Falsos negativos: 22 -> 3.",
+        "Precision: 84 % -> 92 % (+8 puntos).",
+        "Falsos positivos: 15 -> 9.",
+    ])
+
+    heading(doc, "7.6 Configuración óptima encontrada", level=2)
+    para(doc,
+        "El trial #44 ganador, según la búsqueda Bayesiana, presentó la "
+        "siguiente configuración de hiperparámetros:")
+    bullets(doc, [
+        "Learning rate: 0.00233 (escala media, Adam).",
+        "Weight decay: 6.1e-7 (regularización L2 mínima).",
+        "Batch size: 32.",
+        "Hidden size LSTM: 32 (un único layer BiLSTM).",
+        "Filtros convolucionales: conv1=16, conv2=64.",
+        "Tamaños de kernel: kernel1=5, kernel2=5.",
+        "Dropout en la cabeza FC: 0.133.",
+        "Total de parámetros entrenables: 66 498.",
+    ])
+
+    para(doc,
+        "El reentreno final convergió en 25 épocas (con early stopping de "
+        "patience=10), alcanzando el mejor AUC en la época 15 y manteniéndose "
+        "por encima de 0.98 desde la época 7 — indicando estabilidad del "
+        "modelo. El tiempo total de reentreno fue 2.3 minutos en CPU.")
+
+    para(doc,
+        "Los 5 folds individuales del trial #44 durante la fase de búsqueda "
+        "presentaron AUCs de [0.9845, 0.9946, 0.9967, 0.9974, 0.9926], "
+        "desviación estándar 0.005 — modelo muy estable independientemente "
+        "del split de validación.")
+
+    heading(doc, "7.7 Interpretación del resultado", level=2)
+    para(doc,
+        "El AUC test de 0.9896 sobre un dataset experimental donde los "
+        "negativos están dominados por FALSE POSITIVE KOIs (señales que la "
+        "pipeline DR25 confundió originalmente con tránsitos) supera "
+        "claramente al modelo del branch master (AUC 0.964 sobre dataset más "
+        "fácil con negativos no-KOI). La combinación que produjo este "
+        "salto fue:")
+    numbered(doc, [
+        "Fix de normalización (mayor contribución estimada, +0.03 a +0.08).",
+        "Vista local Astronet (estimada +0.02 a +0.05).",
+        "GroupKFold honesto sin leakage entre splits.",
+        "Búsqueda Bayesiana sobre un espacio 10-dimensional vs random "
+        "search sobre 4 hiperparámetros previo.",
+        "Clipping asimétrico que preserva la profundidad del tránsito.",
+    ])
+
+    para(doc,
+        "El restante 0.0104 hacia AUC = 1.0 probablemente corresponde a "
+        "ruido irreducible: algunos KOIs clasificados como FALSE POSITIVE "
+        "podrían ser planetas reales aún no confirmados, y la calidad de "
+        "las efemérides del catálogo NEA varía entre estrellas, "
+        "introduciendo cierta ambigüedad en las etiquetas.")
 
 
 def write_futuro(doc):

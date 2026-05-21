@@ -203,7 +203,7 @@ def main(n_trials: int, n_folds: int, use_local: bool, resume: bool):
             return
         before = len(index)
         index = index[index["path_local"].notna()].reset_index(drop=True)
-        print(f"Vista local: {before} → {len(index)} records con path_local")
+        print(f"Vista local: {before} -> {len(index)} records con path_local")
 
     # Test set fijo, agrupado por kepid (no leakage)
     records = index.to_dict("records")
@@ -309,7 +309,7 @@ def main(n_trials: int, n_folds: int, use_local: bool, resume: bool):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--n_trials", type=int, default=100,
-                        help="Trials de Optuna. Default 100. El SQLite es persistente — si interrumpís, "
+                        help="Trials de Optuna. Default 100. El SQLite es persistente - si interrumpis, "
                              "se continúa la próxima vez.")
     parser.add_argument("--n_folds",  type=int, default=5)
     parser.add_argument("--local",    action="store_true",
