@@ -27,11 +27,16 @@ BLS_PERIOD_MIN = 0.5    # días
 BLS_PERIOD_MAX = 300.0  # días (extendido para capturar órbitas largas)
 
 
-def normalize_robust(flux: np.ndarray) -> np.ndarray:
-    """Normalización robusta: (flux - mediana) / (0.5 * IQR aprox.)."""
+def normalize_robust(flux: np.ndarray | None) -> np.ndarray | None:
+    """Normalización robusta: (flux - mediana) / (0.5 * IQR aprox.).
+    Retorna None si el input es vacío o no tiene valores finitos."""
+    if flux is None or len(flux) == 0 or not np.isfinite(flux).any():
+        return None
     median = np.nanmedian(flux)
     p84 = np.nanpercentile(flux, 84)
     p16 = np.nanpercentile(flux, 16)
+    if not np.isfinite(median):
+        median = 0.0
     scale = 0.5 * (p84 - p16)
     if scale == 0 or not np.isfinite(scale):
         scale = 1.0
@@ -373,51 +378,56 @@ def process_positives(pos_catalog: pd.DataFrame, use_bls: bool = False,
             ok += 1
             continue
 
-        df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
-        time = df["time"].values.astype(np.float64)
-        # NOTA: flux NO se normalize_robust aquí — se hace DESPUÉS de plegar para
-        # que la escala coincida con lo que predict.py ve en inferencia.
-        # El bug previo (normalize_robust antes de fold) producía una escala
-        # ~16× distinta entre training e inferencia (IQR sobre 65k puntos crudos
-        # vs IQR sobre los 200 bin-medianas).
-        flux = df["flux"].values.astype(np.float64)
+        try:
+            df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
+            time = df["time"].values.astype(np.float64)
+            # NOTA: flux NO se normalize_robust aquí — se hace DESPUÉS de plegar
+            # para que la escala coincida con predict.py (ver memory/ultraplan.md
+            # sección Fix train/inferencia, commit e402b75).
+            flux = df["flux"].values.astype(np.float64)
 
-        # Determinar (period, t0, duration_days)
-        if use_bls:
-            res = period_finder(time, flux)
-            if res is None:
-                fail += 1
-                continue
-            period, t0, duration_days = res
-        else:
-            meta = pos_lookup.get(kepid)
-            if meta is None or pd.isna(meta.get("koi_period")):
-                fail += 1
-                continue
-            period = float(meta["koi_period"])
-            t0     = float(meta["koi_time0bk"]) if not pd.isna(meta.get("koi_time0bk")) else None
-            # koi_duration está en horas → días
-            kd = meta.get("koi_duration")
-            duration_days = float(kd) / 24.0 if (kd is not None and not pd.isna(kd)) else None
+            if use_bls:
+                res = period_finder(time, flux)
+                if res is None:
+                    fail += 1
+                    continue
+                period, t0, duration_days = res
+            else:
+                meta = pos_lookup.get(kepid)
+                if meta is None or pd.isna(meta.get("koi_period")):
+                    fail += 1
+                    continue
+                period = float(meta["koi_period"])
+                t0     = float(meta["koi_time0bk"]) if not pd.isna(meta.get("koi_time0bk")) else None
+                kd = meta.get("koi_duration")
+                duration_days = float(kd) / 24.0 if (kd is not None and not pd.isna(kd)) else None
 
-        if need_global:
-            binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
-            if binned is None:
-                fail += 1
-                continue
-            binned = normalize_robust(binned)   # normalización robusta sobre los 200 bins
-            phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
-            pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
+            if need_global:
+                binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
+                if binned is None:
+                    fail += 1
+                    continue
+                binned = normalize_robust(binned)
+                if binned is None:
+                    fail += 1
+                    continue
+                phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+                pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
 
-        if need_local and t0 is not None and duration_days is not None:
-            local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
-                                       duration_days=duration_days)
-            if local is not None:
-                local = normalize_robust(local)  # normalización sobre los 61 bins locales
-                _save_local_view(local, fname)
-                local_ok += 1
+            if need_local and t0 is not None and duration_days is not None:
+                local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
+                                           duration_days=duration_days)
+                if local is not None:
+                    local = normalize_robust(local)
+                    if local is not None:
+                        _save_local_view(local, fname)
+                        local_ok += 1
 
-        ok += 1
+            ok += 1
+        except Exception as e:
+            print(f"\n  Error en {fname}: {type(e).__name__}: {e}")
+            fail += 1
+            continue
 
     extra = f" | local OK: {local_ok}" if compute_local else ""
     print(f"  Positivos OK: {ok} | Fallaron: {fail}{extra}")
@@ -462,57 +472,58 @@ def process_negatives(neg_catalog: pd.DataFrame | None = None,
         kepid = int(fname.replace("KIC_", "").replace("_label0.csv", ""))
         try:
             df = pd.read_csv(os.path.join(PROCESSED_DIR, fname))
-        except Exception:
-            fail += 1
-            continue
-        if df.empty or "time" not in df.columns or "flux" not in df.columns:
-            fail += 1
-            continue
-        time = df["time"].values.astype(np.float64)
-        # Ver nota en process_positives — normalize_robust se aplica DESPUÉS de plegar.
-        flux = df["flux"].values.astype(np.float64)
+            if df.empty or "time" not in df.columns or "flux" not in df.columns:
+                fail += 1
+                continue
+            time = df["time"].values.astype(np.float64)
+            flux = df["flux"].values.astype(np.float64)
 
-        # Determinar (period, t0, duration_days)
-        duration_days = None
-        if kepid in ephem_lookup:
-            period, t0 = ephem_lookup[kepid]
-            used_ephem += 1
-            # Duración no está en el catálogo de negativos → estimar con period_finder
-            # si la necesitamos para la vista local.
-            if need_local:
+            duration_days = None
+            if kepid in ephem_lookup:
+                period, t0 = ephem_lookup[kepid]
+                used_ephem += 1
+                if need_local:
+                    res = period_finder(time, flux)
+                    if res is not None:
+                        duration_days = res[2]
+            else:
                 res = period_finder(time, flux)
-                if res is not None:
-                    duration_days = res[2]
-        else:
-            res = period_finder(time, flux)
-            if res is None:
+                if res is None:
+                    fail += 1
+                    continue
+                period, t0, duration_days = res
+                used_search += 1
+
+            if period is None:
                 fail += 1
                 continue
-            period, t0, duration_days = res
-            used_search += 1
 
-        if period is None:
+            if need_global:
+                binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
+                if binned is None:
+                    fail += 1
+                    continue
+                binned = normalize_robust(binned)
+                if binned is None:
+                    fail += 1
+                    continue
+                phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
+                pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
+
+            if need_local and t0 is not None and duration_days is not None:
+                local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
+                                           duration_days=duration_days)
+                if local is not None:
+                    local = normalize_robust(local)
+                    if local is not None:
+                        _save_local_view(local, fname)
+                        local_ok += 1
+
+            ok += 1
+        except Exception as e:
+            print(f"\n  Error en {fname}: {type(e).__name__}: {e}")
             fail += 1
             continue
-
-        if need_global:
-            binned = fold_to_bins(time, flux, period=period, epoch_time=t0)
-            if binned is None:
-                fail += 1
-                continue
-            binned = normalize_robust(binned)
-            phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
-            pd.DataFrame({"phase": phase, "flux": binned}).to_csv(out_path, index=False)
-
-        if need_local and t0 is not None and duration_days is not None:
-            local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
-                                       duration_days=duration_days)
-            if local is not None:
-                local = normalize_robust(local)
-                _save_local_view(local, fname)
-                local_ok += 1
-
-        ok += 1
 
     extra = f" | local OK: {local_ok}" if compute_local else ""
     print(f"  Negativos OK: {ok} | Fallaron: {fail} "
