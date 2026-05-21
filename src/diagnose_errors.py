@@ -45,37 +45,54 @@ NEA_TAP     = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
 DEVICE      = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-def load_best_model() -> FoldedTransitClassifier:
+def load_best_model() -> tuple[FoldedTransitClassifier, bool]:
+    """Carga el mejor modelo. Retorna (modelo, use_local_view)."""
     cv_path     = os.path.join(MODELS_DIR, "cv_results.json")
     model_path  = os.path.join(MODELS_DIR, "best_model_cv.pth")
     fallback    = os.path.join(MODELS_DIR, "best_model_fold.pth")
 
     if os.path.exists(model_path) and os.path.exists(cv_path):
         with open(cv_path) as f:
-            cfg = json.load(f).get("best_config", {})
+            data = json.load(f)
+        cfg = data.get("best_config", {})
+        use_local = bool(data.get("use_local_view", False))
         model = FoldedTransitClassifier(
             hidden_size=cfg.get("hidden_size", 32),
             dropout=cfg.get("dropout", 0.3),
+            use_local_view=use_local,
+            num_lstm_layers=cfg.get("num_lstm_layers", 1),
+            lstm_internal_dropout=cfg.get("lstm_internal_dropout", 0.0),
+            conv_channels=(cfg.get("conv1_filters", 16), cfg.get("conv2_filters", 32)),
+            conv_kernels=(cfg.get("kernel1", 5), cfg.get("kernel2", 3)),
         ).to(DEVICE)
         model.load_state_dict(torch.load(model_path, map_location=DEVICE))
-        print(f"Modelo: best_model_cv.pth (hidden={cfg.get('hidden_size',32)}, dropout={cfg.get('dropout',0.3)})")
+        print(f"Modelo: best_model_cv.pth (hidden={cfg.get('hidden_size',32)}, "
+              f"dropout={cfg.get('dropout',0.3)}, local={use_local})")
     elif os.path.exists(fallback):
         model = FoldedTransitClassifier().to(DEVICE)
         model.load_state_dict(torch.load(fallback, map_location=DEVICE))
-        print("Modelo: best_model_fold.pth (fallback)")
+        use_local = False
+        print("Modelo: best_model_fold.pth (fallback, sin vista local)")
     else:
-        raise FileNotFoundError("No hay modelo entrenado. Ejecuta train_cv.py primero.")
+        raise FileNotFoundError("No hay modelo entrenado. Ejecuta train_optuna.py primero.")
     model.eval()
-    return model
+    return model, use_local
 
 
 @torch.no_grad()
 def predict_test_set(model: FoldedTransitClassifier, test_loader) -> tuple[np.ndarray, np.ndarray, list]:
     """Retorna (probs, labels, records). records preserva kic_id y path."""
     all_logits, all_labels = [], []
-    for x, y, sf in test_loader:
-        x, sf = x.to(DEVICE), sf.to(DEVICE)
-        all_logits.extend(model(x, sf).cpu().numpy().tolist())
+    for batch in test_loader:
+        if len(batch) == 4:
+            x, y, sf, xl = batch
+            x, sf, xl = x.to(DEVICE), sf.to(DEVICE), xl.to(DEVICE)
+            logits = model(x, sf, x_local=xl)
+        else:
+            x, y, sf = batch
+            x, sf = x.to(DEVICE), sf.to(DEVICE)
+            logits = model(x, sf)
+        all_logits.extend(logits.cpu().numpy().tolist())
         all_labels.extend(y.numpy().tolist())
     probs = 1.0 / (1.0 + np.exp(-np.array(all_logits, dtype=np.float64)))
     return probs, np.array(all_labels), test_loader.dataset.records
@@ -191,25 +208,35 @@ def print_table(title: str, summary: dict):
         total = sum(counts.values())
         for k, v in sorted(counts.items(), key=lambda x: -x[1]):
             pct = 100 * v / total
-            bar = "█" * int(pct / 3)
+            bar = "#" * int(pct / 3)
             print(f"    {k:<28} {v:>4} ({pct:5.1f}%) {bar}")
 
 
 def main(threshold: float = 0.5):
     os.makedirs(RESULTS_DIR, exist_ok=True)
 
-    # 1. Reconstruir el split de test
+    # 1. Cargar modelo primero (para saber si usa vista local)
+    model, use_local = load_best_model()
+
+    # 2. Reconstruir el split de test (mismo random_state=42 que entrenamiento)
     index = load_folded_index()
     if len(index) == 0:
-        print("ERROR: data/folded/ vacío.")
+        print("ERROR: data/folded/ vacio.")
         return
 
-    train_ds, val_ds, test_ds = build_datasets(index)
+    if use_local:
+        if "path_local" not in index.columns:
+            print("ERROR: el modelo usa vista local pero no hay 'path_local' en el indice.")
+            return
+        before = len(index)
+        index = index[index["path_local"].notna()].reset_index(drop=True)
+        print(f"Vista local: filtrado {before} -> {len(index)} records con path_local")
+
+    train_ds, val_ds, test_ds = build_datasets(index, load_local=use_local)
     _, _, test_loader = make_loaders(train_ds, val_ds, test_ds, batch_size=16)
     print(f"Test set: {len(test_ds)} curvas")
 
-    # 2. Inferencia
-    model = load_best_model()
+    # 3. Inferencia
     probs, labels, records = predict_test_set(model, test_loader)
     preds = (probs >= threshold).astype(int)
 
@@ -267,7 +294,7 @@ def main(threshold: float = 0.5):
         for dim, counts in summary["distributions"].items():
             top = max(counts.items(), key=lambda x: x[1])
             pct = 100 * top[1] / summary["count"]
-            print(f"    {dim:<14} → {top[0]:<28} ({pct:.0f}%)")
+            print(f"    {dim:<14} -> {top[0]:<28} ({pct:.0f}%)")
 
     # 6. Guardar JSON
     output = {
