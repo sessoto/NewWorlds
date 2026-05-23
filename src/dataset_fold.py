@@ -100,10 +100,15 @@ def _group_stratified_split(records: list[dict], test_size: float, random_state:
     Split por kepid (group) preservando estratificación por label.
     Garantiza que el mismo kepid nunca aparezca en train Y test (evita leakage
     cuando una estrella tiene múltiples planetas y los registros se duplican).
+
+    Con multi-planeta, un mismo kepid puede tener muestras label=1 (CONFIRMED) y
+    label=0 (FALSE POSITIVE). Para estratificar a nivel de kepid usamos max(label):
+    cualquier kepid con al menos un CONFIRMED se trata como "kepid positivo" para
+    el balanceo train/test. Los samples individuales conservan su label original
+    durante el training.
     """
     df = pd.DataFrame(records)
-    # Asumimos label consistente por kepid (cada estrella es 0 o 1, no ambas).
-    by_kepid = df.groupby("kic_id", as_index=False)["label"].first()
+    by_kepid = df.groupby("kic_id", as_index=False)["label"].max()
     train_kepids, test_kepids = train_test_split(
         by_kepid["kic_id"].tolist(),
         test_size=test_size,

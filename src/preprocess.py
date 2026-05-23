@@ -34,18 +34,18 @@ def preprocess_lightcurve(kic_id: int, mission: str = "Kepler") -> pd.DataFrame 
     return pd.DataFrame({"time": time.astype(np.float32), "flux": flux.astype(np.float32)})
 
 
-def process_batch(label_csv: str, label: int, limit: int = None):
-    """Procesa todas las estrellas de un archivo de catálogo y guarda CSVs."""
-    df_labels = pd.read_csv(label_csv)
-    kic_ids = df_labels["kepid"].dropna().astype(int).tolist()
+def process_all_stars(kepids: list[int], limit: int = None):
+    """Procesa cada estrella ÚNICA exactamente una vez (raw es per-star,
+    no per-KOI). Guarda como KIC_<kepid>.csv (sin sufijo de label).
+    Los labels y la asignación de KOI se manejan en preprocess_fold.py."""
     if limit:
-        kic_ids = kic_ids[:limit]
+        kepids = kepids[:limit]
 
     os.makedirs(PROCESSED_DIR, exist_ok=True)
     processed, failed = 0, 0
 
-    for kic_id in tqdm(kic_ids, desc=f"label={label} ({'planet' if label else 'no planet'})"):
-        out_path = os.path.join(PROCESSED_DIR, f"KIC_{kic_id}_label{label}.csv")
+    for kic_id in tqdm(kepids, desc="raw download+clean"):
+        out_path = os.path.join(PROCESSED_DIR, f"KIC_{kic_id}.csv")
         if os.path.exists(out_path):
             processed += 1
             continue
@@ -60,20 +60,22 @@ def process_batch(label_csv: str, label: int, limit: int = None):
 
 
 def load_processed_index() -> pd.DataFrame:
-    """Índice de todos los CSVs procesados con ruta y etiqueta."""
+    """Índice de raw CSVs disponibles. Una fila por kepid único.
+    El label se asigna desde labels_*.csv en preprocess_fold, no desde el filename."""
     if not os.path.exists(PROCESSED_DIR):
-        return pd.DataFrame(columns=["path", "kic_id", "label"])
+        return pd.DataFrame(columns=["path", "kic_id"])
     files = [f for f in os.listdir(PROCESSED_DIR) if f.endswith(".csv")]
     records = []
     for fname in files:
-        parts = fname.replace(".csv", "").split("_label")
-        if len(parts) == 2:
-            kic_id = parts[0].replace("KIC_", "")
-            try:
-                label = int(parts[1])
-                records.append({"path": os.path.join(PROCESSED_DIR, fname), "kic_id": kic_id, "label": label})
-            except ValueError:
+        if fname.startswith("KIC_"):
+            kic_id = fname.replace("KIC_", "").replace(".csv", "")
+            # Saltar formato legacy con _labelN suffix
+            if "_label" in kic_id:
                 continue
+            records.append({
+                "path":   os.path.join(PROCESSED_DIR, fname),
+                "kic_id": kic_id,
+            })
     return pd.DataFrame(records)
 
 
@@ -85,12 +87,17 @@ if __name__ == "__main__":
         print("ERROR: Ejecuta primero src/download.py para generar los catálogos.")
         exit(1)
 
-    print("Procesando curvas de luz positivas (con planeta)...")
-    process_batch(pos_csv, label=1)
+    # Una sola descarga por kepid único (multi-planeta: un kepid puede aparecer
+    # múltiples veces entre positivos y negativos)
+    pos_df = pd.read_csv(pos_csv)
+    neg_df = pd.read_csv(neg_csv)
+    all_kepids = sorted(set(pos_df["kepid"].dropna().astype(int).tolist()) |
+                        set(neg_df["kepid"].dropna().astype(int).tolist()))
+    print(f"Estrellas únicas a procesar: {len(all_kepids)} "
+          f"(positivos: {pos_df['kepid'].nunique()}, "
+          f"negativos: {neg_df['kepid'].nunique()})")
 
-    print("\nProcesando curvas de luz negativas (sin planeta)...")
-    process_batch(neg_csv, label=0)
+    process_all_stars(all_kepids)
 
     index = load_processed_index()
-    print(f"\nTotal procesados: {len(index)}")
-    print(index["label"].value_counts().to_string())
+    print(f"\nTotal estrellas procesadas: {len(index)}")

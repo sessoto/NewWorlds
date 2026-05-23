@@ -1,0 +1,355 @@
+{
+  "threshold": 0.5,
+  "auc": 0.9750000000000001,
+  "n_test": 299,
+  "n_fn": 3,
+  "n_fp": 22,
+  "fn_distributions": {
+    "period_bin": {
+      "muy_corto (<5d)": 1,
+      "medio (20-100d)": 1,
+      "largo (>100d)": 1
+    },
+    "depth_bin": {
+      "baja (200-1000ppm)": 2,
+      "alta (>5kppm)": 1
+    },
+    "radius_bin": {
+      "super-tierra (1.5-4R)": 2,
+      "neptuno (4-10R)": 1
+    },
+    "snr_bin": {
+      "bajo (10-25)": 2,
+      "alto (>25)": 1
+    }
+  },
+  "fp_distributions": {
+    "period_bin": {
+      "muy_corto (<5d)": 9,
+      "corto (5-20d)": 6,
+      "largo (>100d)": 4,
+      "medio (20-100d)": 3
+    },
+    "depth_bin": {
+      "muy_baja (<200ppm)": 11,
+      "baja (200-1000ppm)": 7,
+      "media (1-5kppm)": 3,
+      "alta (>5kppm)": 1
+    },
+    "radius_bin": {
+      "tierra (<1.5R)": 11,
+      "super-tierra (1.5-4R)": 6,
+      "neptuno (4-10R)": 3,
+      "jupiter (>10R)": 2
+    },
+    "snr_bin": {
+      "bajo (10-25)": 15,
+      "alto (>25)": 5,
+      "muy_bajo (<10)": 2
+    }
+  },
+  "fn_detail": [
+    {
+      "kepid": 11046458,
+      "prob": 0.09917813939985273,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "alta (>5kppm)",
+      "radius_bin": "neptuno (4-10R)",
+      "snr_bin": "alto (>25)",
+      "koi_period": 3.311864148,
+      "koi_depth": 5976.5,
+      "koi_prad": 9.06,
+      "koi_disposition": "CONFIRMED"
+    },
+    {
+      "kepid": 8409295,
+      "prob": 0.3984734579847632,
+      "period_bin": "medio (20-100d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 82.292865,
+      "koi_depth": 371.1,
+      "koi_prad": 1.82,
+      "koi_disposition": "CONFIRMED"
+    },
+    {
+      "kepid": 9896558,
+      "prob": 0.40472001929033796,
+      "period_bin": "largo (>100d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 153.348739,
+      "koi_depth": 388.0,
+      "koi_prad": 2.14,
+      "koi_disposition": "CONFIRMED"
+    }
+  ],
+  "fp_detail": [
+    {
+      "kepid": 10014702,
+      "prob": 0.6420286554807093,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 1.34062901,
+      "koi_depth": 69.5,
+      "koi_prad": 0.82,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 10397315,
+      "prob": 0.6926971656103283,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 2.17812769,
+      "koi_depth": 61.7,
+      "koi_prad": 0.78,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 10616571,
+      "prob": 0.841696681311406,
+      "period_bin": "medio (20-100d)",
+      "depth_bin": "alta (>5kppm)",
+      "radius_bin": "jupiter (>10R)",
+      "snr_bin": "alto (>25)",
+      "koi_period": 23.6731242,
+      "koi_depth": 23112.9,
+      "koi_prad": 17.74,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 10936786,
+      "prob": 0.6926484418881697,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 0.569961046,
+      "koi_depth": 44.2,
+      "koi_prad": 1.04,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 11098573,
+      "prob": 0.772842745383003,
+      "period_bin": "corto (5-20d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 15.6937855,
+      "koi_depth": 367.7,
+      "koi_prad": 1.99,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 2445129,
+      "prob": 0.631628990053599,
+      "period_bin": "corto (5-20d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "jupiter (>10R)",
+      "snr_bin": "alto (>25)",
+      "koi_period": 10.31872301,
+      "koi_depth": 871.7,
+      "koi_prad": 28.59,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 3958301,
+      "prob": 0.9694376295427874,
+      "period_bin": "largo (>100d)",
+      "depth_bin": "media (1-5kppm)",
+      "radius_bin": "neptuno (4-10R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 387.56519,
+      "koi_depth": 1083.0,
+      "koi_prad": 4.02,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 3958301,
+      "prob": 0.6724382484391878,
+      "period_bin": "largo (>100d)",
+      "depth_bin": "media (1-5kppm)",
+      "radius_bin": "neptuno (4-10R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 387.56519,
+      "koi_depth": 1083.0,
+      "koi_prad": 4.02,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 4356621,
+      "prob": 0.7611228158402524,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 1.7317958,
+      "koi_depth": 60.6,
+      "koi_prad": 1.19,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 4951249,
+      "prob": 0.9459680973068657,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 4.52342256,
+      "koi_depth": 219.0,
+      "koi_prad": 1.7,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 5193400,
+      "prob": 0.9896214069977308,
+      "period_bin": "medio (20-100d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "alto (>25)",
+      "koi_period": 21.3781146,
+      "koi_depth": 556.1,
+      "koi_prad": 3.18,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 5702939,
+      "prob": 0.982180002236075,
+      "period_bin": "corto (5-20d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 18.3980827,
+      "koi_depth": 145.0,
+      "koi_prad": 1.26,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 5737869,
+      "prob": 0.7355758431679428,
+      "period_bin": "medio (20-100d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "muy_bajo (<10)",
+      "koi_period": 26.2402438,
+      "koi_depth": 174.0,
+      "koi_prad": 1.16,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 5806800,
+      "prob": 0.792511961273715,
+      "period_bin": "largo (>100d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "muy_bajo (<10)",
+      "koi_period": 125.288206,
+      "koi_depth": 241.6,
+      "koi_prad": 1.5,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 5905728,
+      "prob": 0.5424874251581987,
+      "period_bin": "corto (5-20d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 7.87173698,
+      "koi_depth": 34.7,
+      "koi_prad": 0.54,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 7376982,
+      "prob": 0.7793263494262699,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 2.31610674,
+      "koi_depth": 33.6,
+      "koi_prad": 0.7,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 7815931,
+      "prob": 0.7477145070202373,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 1.868564038,
+      "koi_depth": 176.7,
+      "koi_prad": 1.4,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 7816665,
+      "prob": 0.9265577153191992,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 4.29258258,
+      "koi_depth": 369.6,
+      "koi_prad": 1.87,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 7840044,
+      "prob": 0.9476670170551094,
+      "period_bin": "corto (5-20d)",
+      "depth_bin": "baja (200-1000ppm)",
+      "radius_bin": "super-tierra (1.5-4R)",
+      "snr_bin": "alto (>25)",
+      "koi_period": 13.54204116,
+      "koi_depth": 338.7,
+      "koi_prad": 2.01,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 8483258,
+      "prob": 0.5352949573705034,
+      "period_bin": "largo (>100d)",
+      "depth_bin": "media (1-5kppm)",
+      "radius_bin": "neptuno (4-10R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 372.16478,
+      "koi_depth": 2074.0,
+      "koi_prad": 5.68,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 8823833,
+      "prob": 0.6359853677531501,
+      "period_bin": "muy_corto (<5d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "alto (>25)",
+      "koi_period": 1.50650136,
+      "koi_depth": 66.9,
+      "koi_prad": 0.8,
+      "koi_disposition": "FALSE POSITIVE"
+    },
+    {
+      "kepid": 9850843,
+      "prob": 0.6310948940295371,
+      "period_bin": "corto (5-20d)",
+      "depth_bin": "muy_baja (<200ppm)",
+      "radius_bin": "tierra (<1.5R)",
+      "snr_bin": "bajo (10-25)",
+      "koi_period": 8.48039,
+      "koi_depth": 133.7,
+      "koi_prad": 1.23,
+      "koi_disposition": "FALSE POSITIVE"
+    }
+  ]
+}

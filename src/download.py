@@ -71,19 +71,22 @@ def get_kepler_distances_berger(teff_min=TEFF_MIN, teff_max=TEFF_MAX,
 
 
 def get_all_confirmed_kepids() -> pd.DataFrame:
-    """KIC IDs de planetas Kepler confirmados con parámetros estelares solares."""
+    """KOIs Kepler confirmados con parámetros estelares solares.
+    Una fila por KOI — sistemas multi-planeta producen N filas para el mismo kepid.
+    """
     print("  Consultando NASA Exoplanet Archive (planetas confirmados)...")
     sql = f"""
-        SELECT kepid, koi_steff, koi_slogg, koi_period, koi_time0bk, koi_duration
+        SELECT kepid, kepoi_name, koi_steff, koi_slogg, koi_period, koi_time0bk, koi_duration
         FROM cumulative
         WHERE koi_disposition = 'CONFIRMED'
           AND koi_steff BETWEEN {TEFF_MIN} AND {TEFF_MAX}
           AND koi_slogg BETWEEN {LOGG_MIN} AND {LOGG_MAX}
     """
     df = _nea_query(sql)
-    df = df.drop_duplicates(subset=["kepid"]).reset_index(drop=True)
+    df = df.dropna(subset=["kepid", "koi_period"]).reset_index(drop=True)
     df["kepid"] = df["kepid"].astype(int)
-    print(f"  {len(df)} estrellas con planeta confirmado (tipo solar)")
+    n_stars = df["kepid"].nunique()
+    print(f"  {len(df)} KOIs CONFIRMED (tipo solar) sobre {n_stars} estrellas únicas")
     return df
 
 
@@ -119,30 +122,44 @@ def get_kepler_eb_kepids() -> set:
 
 def build_positives(confirmed: pd.DataFrame, berger: pd.DataFrame, n: int = 100) -> pd.DataFrame:
     """
-    Une planetas confirmados con distancias Gaia.
-    Toma las n estrellas más cercanas.
+    Une planetas confirmados con distancias Gaia y selecciona las n estrellas
+    más cercanas. Si una estrella tiene N KOIs confirmados (sistema multi-planeta),
+    incluye TODOS los N como muestras positivas independientes.
+    Resultado: DataFrame con ≥ n filas (una por KOI).
     """
     merged = confirmed.merge(berger[["kepid", "sy_dist"]], on="kepid", how="inner")
-    merged = merged.sort_values("sy_dist").head(n).reset_index(drop=True)
-    merged["label"] = 1
-    return merged
+    # Top-n estrellas únicas por distancia
+    nearest = (merged[["kepid", "sy_dist"]]
+               .drop_duplicates(subset=["kepid"])
+               .sort_values("sy_dist")
+               .head(n))
+    kepid_set = set(nearest["kepid"].tolist())
+    # Devolver todas las KOIs de esas estrellas
+    result = (merged[merged["kepid"].isin(kepid_set)]
+              .sort_values(["sy_dist", "kepid", "koi_period"])
+              .reset_index(drop=True))
+    result["label"] = 1
+    extras = len(result) - len(nearest)
+    print(f"  Positivos: {len(result)} KOIs ({len(nearest)} estrellas + {extras} KOIs extra de multi-planeta)")
+    return result
 
 
 def get_false_positive_kepids() -> pd.DataFrame:
-    """KIC IDs de KOIs confirmados como FALSE POSITIVE, tipo solar, con su efemeris.
-    Retorna DataFrame con columnas: kepid, koi_period, koi_time0bk."""
+    """KOIs FALSE POSITIVE tipo solar, con su efemeris y nombre KOI.
+    Una fila por KOI — estrellas con múltiples FPs producen N filas."""
     print("  Consultando FALSE POSITIVE KOIs (NASA Exoplanet Archive)...")
     sql = f"""
-        SELECT kepid, koi_steff, koi_slogg, koi_period, koi_time0bk
+        SELECT kepid, kepoi_name, koi_steff, koi_slogg, koi_period, koi_time0bk, koi_duration
         FROM cumulative
         WHERE koi_disposition = 'FALSE POSITIVE'
           AND koi_steff BETWEEN {TEFF_MIN} AND {TEFF_MAX}
           AND koi_slogg BETWEEN {LOGG_MIN} AND {LOGG_MAX}
     """
     df = _nea_query(sql)
-    df = df.drop_duplicates(subset=["kepid"]).reset_index(drop=True)
+    df = df.dropna(subset=["kepid", "koi_period"]).reset_index(drop=True)
     df["kepid"] = df["kepid"].astype(int)
-    print(f"  {len(df)} KOIs FALSE POSITIVE (tipo solar)")
+    n_stars = df["kepid"].nunique()
+    print(f"  {len(df)} KOIs FALSE POSITIVE (tipo solar) sobre {n_stars} estrellas únicas")
     return df
 
 
@@ -151,16 +168,26 @@ def build_negatives(berger: pd.DataFrame, exclude_kepids: set, n: int = 100,
     """
     Negativos: primero rellena con FALSE POSITIVE KOIs (etiqueta confiable),
     luego complementa con estrellas no-KOI tipo solar si faltan ejemplos.
-    fp_kois: DataFrame con kepid, koi_period, koi_time0bk (o None para modo clásico).
+    Las estrellas con N FPs producen N filas (igual que multi-planeta para positivos).
+    fp_kois: DataFrame con kepid, kepoi_name, koi_period, koi_time0bk (o None).
     """
     frames = []
 
     if fp_kois is not None and len(fp_kois) > 0:
         fp_merged = fp_kois.merge(berger[["kepid", "sy_dist"]], on="kepid", how="inner")
-        fp_merged = fp_merged.sort_values("sy_dist").head(n).reset_index(drop=True)
-        fp_merged["label"] = 0
-        frames.append(fp_merged)
-        print(f"  FP KOIs incorporados como negativos: {len(fp_merged)}")
+        # Top-n estrellas únicas por distancia, luego TODAS sus FPs
+        nearest = (fp_merged[["kepid", "sy_dist"]]
+                   .drop_duplicates(subset=["kepid"])
+                   .sort_values("sy_dist")
+                   .head(n))
+        kepid_set = set(nearest["kepid"].tolist())
+        fp_all = (fp_merged[fp_merged["kepid"].isin(kepid_set)]
+                  .sort_values(["sy_dist", "kepid", "koi_period"])
+                  .reset_index(drop=True))
+        fp_all["label"] = 0
+        frames.append(fp_all)
+        extras = len(fp_all) - len(nearest)
+        print(f"  FP KOIs: {len(fp_all)} ({len(nearest)} estrellas + {extras} extra de multi-FP)")
 
     remaining = n - sum(len(f) for f in frames)
     if remaining > 0:
@@ -168,6 +195,8 @@ def build_negatives(berger: pd.DataFrame, exclude_kepids: set, n: int = 100,
         nonkoi = berger[~berger["kepid"].isin(used)].copy()
         nonkoi = nonkoi.sort_values("sy_dist").head(remaining).reset_index(drop=True)
         nonkoi["label"] = 0
+        # Sin KOI = sin kepoi_name; el preprocess_fold usa BLS para encontrar el período
+        nonkoi["kepoi_name"] = pd.NA
         frames.append(nonkoi)
         print(f"  No-KOI complementarios: {len(nonkoi)}")
 

@@ -62,9 +62,23 @@ def load_model() -> FoldedTransitClassifier:
         hidden_size = cfg.get("hidden_size", 32)
         dropout     = cfg.get("dropout", 0.3)
         use_local   = bool(cv.get("use_local_view", False))
-        print(f"Usando best_model_cv.pth (hidden={hidden_size}, dropout={dropout}, local_view={use_local})")
-        model = FoldedTransitClassifier(hidden_size=hidden_size, dropout=dropout,
-                                         use_local_view=use_local).to(DEVICE)
+        # Parámetros arquitectónicos del Optuna search (default = arquitectura previa)
+        num_lstm_layers       = cfg.get("num_lstm_layers", 1)
+        lstm_internal_dropout = cfg.get("lstm_internal_dropout", 0.0)
+        conv1_filters         = cfg.get("conv1_filters", 16)
+        conv2_filters         = cfg.get("conv2_filters", 32)
+        kernel1               = cfg.get("kernel1", 5)
+        kernel2               = cfg.get("kernel2", 3)
+        print(f"Usando best_model_cv.pth (hidden={hidden_size}, dropout={dropout:.3f}, "
+              f"local_view={use_local}, conv=[{conv1_filters},{conv2_filters}], "
+              f"kernels=[{kernel1},{kernel2}], lstm_layers={num_lstm_layers})")
+        model = FoldedTransitClassifier(
+            hidden_size=hidden_size, dropout=dropout, use_local_view=use_local,
+            num_lstm_layers=num_lstm_layers,
+            lstm_internal_dropout=lstm_internal_dropout,
+            conv_channels=(conv1_filters, conv2_filters),
+            conv_kernels=(kernel1, kernel2),
+        ).to(DEVICE)
         model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE))
     elif os.path.exists(MODEL_PATH_FALLBACK):
         print("Usando best_model_fold.pth (fallback, sin vista local)")

@@ -45,6 +45,12 @@ def load_model() -> FoldedTransitClassifier:
     if os.path.exists(model_path) and os.path.exists(cv_path):
         with open(cv_path) as f:
             cfg = json.load(f).get("best_config", {})
+        # TODO(dual-view): este script solo soporta vista global. Para cargar un
+        # checkpoint dual-view (use_local_view=True) hay que (1) instanciar con
+        # use_local_view + conv/kernel params del best_config y (2) hacer que
+        # predict_folded cargue la vista local desde data/folded_local/ y la pase
+        # a model(x, sf, x_local=...). Mientras tanto, falla con checkpoints
+        # dual-view por mismatch de state_dict.
         model = FoldedTransitClassifier(
             hidden_size=cfg.get("hidden_size", 32),
             dropout=cfg.get("dropout", 0.3),

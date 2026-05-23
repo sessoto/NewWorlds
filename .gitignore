@@ -16,17 +16,27 @@ env/
 # Jupyter
 .ipynb_checkpoints/
 
-# Datos astronómicos (archivos pesados, no commitear)
-data/raw/
+# Datos astronómicos pesados (regenerables con el pipeline)
+data/raw/*
 data/processed/
 *.fits
 *.fit
+# ...pero SÍ trackear los catálogos de etiquetas (input chico del pipeline)
+!data/raw/labels_positive.csv
+!data/raw/labels_negative.csv
 
-# Modelos entrenados
-models/
-*.pth
-*.pt
-*.ckpt
+# Backups y data obsoleta (no commitear)
+*_pre_multiplaneta/
+data/folded_old_buggy/
+
+# Config local de Claude Code (expone usuario/rutas locales — NO commitear)
+.claude/
+
+# Logs (contienen rutas absolutas locales)
+*.log
+
+# Scripts de orquestación temporales
+run_pipeline_chain*.sh
 
 # IDE
 .vscode/
