@@ -1,12 +1,15 @@
 """
 Predicción sobre estrellas reales (TESS o Kepler).
-Para cada estrella: descarga, preprocesa, corre BLS, pliega y clasifica.
+Para cada estrella: descarga, preprocesa y corre una búsqueda multi-planeta con
+TLS (encuentra un período, lo enmascara, busca el siguiente) — clasificando cada
+candidato con el modelo. Reporta todos los planetas detectados por sistema.
 
 Uso:
     python src/predict.py                          # demo con 6 estrellas conocidas
     python src/predict.py --tic 150428135          # TOI-700 por TIC ID (TESS)
     python src/predict.py --kic 757450             # Kepler-4 por KIC ID
-    python src/predict.py --tic 150428135 260647166 332064670
+    python src/predict.py --kic 11295426 --max-planets 5
+    python src/predict.py --kic 757450 --max-planets 3 --sde-min 8 --threshold 0.5
 """
 
 import os
@@ -118,41 +121,49 @@ def predict_star(model: FoldedTransitClassifier, folded_flux: np.ndarray,
 
 
 def analyze_star(name: str, star_id: str, mission: str,
-                 model: FoldedTransitClassifier) -> tuple[dict, np.ndarray | None]:
-    """Devuelve (result_dict, folded_flux_or_None)."""
+                 model: FoldedTransitClassifier,
+                 max_planets: int = 5, sde_min: float = 7.0,
+                 threshold: float = 0.5) -> tuple[dict, list[dict]]:
+    """Analiza una estrella y detecta TODOS los planetas en tránsito que
+    encuentre (búsqueda multi-planeta vía TLS iterativo con enmascarado).
+
+    Devuelve (result_dict, panels). `panels` es una lista de dicts listos para
+    graficar: uno por planeta detectado (prob ≥ threshold), o uno solo con la
+    mejor señal disponible si la estrella no tiene planeta.
+    """
     print(f"\n{'='*55}")
     print(f"  {name}  ({star_id}, {mission})")
     print(f"{'='*55}")
 
     result = {"name": name, "star_id": star_id, "mission": mission,
-              "prob": None, "period": None, "status": "ok"}
+              "status": "ok", "planets": []}
 
     print("  [1/3] Descargando curva de luz...")
     lc_data = download_lightcurve(star_id, mission)
     if lc_data is None:
         print("  FALLÓ: no se pudo obtener la curva de luz.")
         result["status"] = "download_failed"
-        return result, None
+        return result, []
 
     time, flux = lc_data
     print(f"        {len(flux):,} puntos | tiempo: {time[0]:.1f} – {time[-1]:.1f} días")
 
-    # TLS sobre curva completa (~22 min/star). Para top-3 iterativo serían ~67 min/star.
-    # Default n_peaks=1: una sola corrida TLS — más rápida y suficientemente precisa.
-    print("  [2/3] Buscando período (TLS, ~22 min sobre curva completa)...")
-    candidates = find_tls_periods(time, flux, n_peaks=1)
-    if candidates is None:
+    # Búsqueda multi-planeta adaptiva: TLS encuentra un período, lo enmascara y
+    # busca el siguiente, hasta max_planets o hasta que no quede señal (SDE bajo).
+    print(f"  [2/3] Buscando hasta {max_planets} planeta(s) (TLS adaptivo, ~22 min/candidato)...")
+    candidates = find_tls_periods(time, flux, n_peaks=max_planets, sde_min=sde_min)
+    if not candidates:
         print("  FALLÓ: búsqueda de período falló.")
         result["status"] = "tls_failed"
-        return result, None
-    print(f"        Candidatos TLS: {[f'P={P:.4f}d dur={dur*24:.1f}h' for P, _, dur in candidates]}")
-    # No hace falta refinement: TLS ya hace búsqueda fina internamente.
+        return result, []
+    print(f"        {len(candidates)} candidato(s) TLS: "
+          f"{[f'P={P:.3f}d SDE={sde:.1f}' for P, _, _, sde in candidates]}")
 
-    print("  [3/3] Clasificando con el modelo (filtro EB activo)...")
+    print("  [3/3] Clasificando cada candidato con el modelo (filtro EB activo)...")
     needs_local = getattr(model, "use_local_view", False)
-    best_prob, best_period, best_folded = 0.0, None, None
+    evaluated = []
     n_eb_rejected = 0
-    for period, t0, duration_days in candidates:
+    for period, t0, duration_days, sde in candidates:
         folded = fold_to_bins(time, flux, period=period, epoch_time=t0, n_bins=N_BINS)
         if folded is None:
             continue
@@ -164,71 +175,88 @@ def analyze_star(name: str, star_id: str, mission: str,
             local = fold_to_local_view(time, flux, period=period, epoch_time=t0,
                                        duration_days=duration_days)
         prob = predict_star(model, folded, local_flux=local)
-        if prob > best_prob:
-            best_prob, best_period, best_folded = prob, period, folded
+        evaluated.append({"period": period, "t0": t0, "duration": duration_days,
+                          "sde": sde, "prob": prob, "folded": folded})
     if n_eb_rejected:
-        print(f"        {n_eb_rejected} candidatos descartados por eclipse secundario (EB)")
+        print(f"        {n_eb_rejected} candidato(s) descartado(s) por eclipse secundario (EB)")
 
-    if best_period is None:
-        print("  FALLÓ: no se pudo plegar la curva.")
+    if not evaluated:
+        print("  FALLÓ: no se pudo plegar ningún candidato.")
         result["status"] = "fold_failed"
-        return result, None
+        return result, []
 
-    print(f"        Mejor período: {best_period:.4f} días | prob={best_prob:.3f}")
-    result["period"] = best_period
-    folded = best_folded
-    prob = best_prob
-    result["prob"] = prob
+    # Planetas = candidatos donde el modelo supera el umbral. Ordenados por
+    # período ascendente (del planeta interior al exterior).
+    planets = sorted([e for e in evaluated if e["prob"] >= threshold],
+                     key=lambda e: e["period"])
 
-    verdict = "CON PLANETA" if prob >= 0.5 else "SIN PLANETA"
-    confidence = "alta" if abs(prob - 0.5) > 0.25 else "baja"
-    print(f"\n  >>> Probabilidad de tránsito: {prob:.3f} ({prob*100:.1f}%)")
-    print(f"  >>> Veredicto: {verdict}  [confianza {confidence}]")
+    panels = []
+    if planets:
+        for idx, e in enumerate(planets, 1):
+            result["planets"].append({"period": e["period"], "prob": e["prob"], "sde": e["sde"]})
+            conf = "alta" if abs(e["prob"] - 0.5) > 0.25 else "baja"
+            panels.append({"title": f"{name} · planeta {idx}/{len(planets)}",
+                           "period": e["period"], "prob": e["prob"],
+                           "folded": e["folded"], "is_planet": True})
+            print(f"  >>> Planeta {idx}: P={e['period']:.4f} d | prob={e['prob']:.3f} "
+                  f"(SDE={e['sde']:.1f}) [confianza {conf}]")
+        print(f"\n  >>> Veredicto: {len(planets)} PLANETA(S) DETECTADO(S)")
+    else:
+        best = max(evaluated, key=lambda e: e["prob"])
+        panels.append({"title": name, "period": best["period"], "prob": best["prob"],
+                       "folded": best["folded"], "is_planet": False})
+        print(f"\n  >>> Mejor señal: P={best['period']:.4f} d | prob={best['prob']:.3f}")
+        print("  >>> Veredicto: SIN PLANETA")
 
-    return result, folded
+    return result, panels
 
 
 def print_summary(results: list[dict]):
-    print(f"\n{'='*55}")
+    print(f"\n{'='*70}")
     print("RESUMEN")
-    print(f"{'='*55}")
-    print(f"{'Estrella':<20} {'Período(d)':<12} {'Prob.':<8} {'Veredicto'}")
-    print("-" * 55)
+    print(f"{'='*70}")
+    print(f"{'Estrella':<20} {'#Planetas':<10} {'Períodos (d)':<28} {'Veredicto'}")
+    print("-" * 70)
     for r in results:
         if r["status"] != "ok":
-            print(f"{r['name']:<20} {'—':<12} {'—':<8} ERROR ({r['status']})")
+            print(f"{r['name']:<20} {'—':<10} {'—':<28} ERROR ({r['status']})")
+            continue
+        n = len(r["planets"])
+        if n == 0:
+            print(f"{r['name']:<20} {0:<10} {'—':<28} SIN PLANETA")
         else:
-            verdict = "CON PLANETA" if r["prob"] >= 0.5 else "SIN PLANETA"
-            print(f"{r['name']:<20} {r['period']:<12.4f} {r['prob']:<8.3f} {verdict}")
+            periods = ", ".join(f"{p['period']:.3f}" for p in r["planets"])
+            print(f"{r['name']:<20} {n:<10} {periods:<28} {n} PLANETA(S)")
     print()
 
 
-def save_plot(results: list[dict], star_data: list[tuple]):
-    """Guarda figura con las curvas plegadas y sus probabilidades."""
-    valid = [(r, d) for r, d in zip(results, star_data) if r["status"] == "ok" and d is not None]
-    if not valid:
+def save_plot(panels: list[dict]):
+    """Guarda una figura con la curva plegada de cada planeta detectado
+    (o de la mejor señal en estrellas sin planeta)."""
+    panels = [p for p in panels if p.get("folded") is not None]
+    if not panels:
         return
 
-    n = len(valid)
+    n = len(panels)
     ncols = min(3, n)
     nrows = (n + ncols - 1) // ncols
     fig, axes = plt.subplots(nrows, ncols, figsize=(5 * ncols, 3.5 * nrows))
     axes = np.array(axes).reshape(-1) if n > 1 else [axes]
 
     phase = np.linspace(-0.5, 0.5, N_BINS, endpoint=False)
-    for ax, (r, folded) in zip(axes, valid):
-        flux_norm = normalize_robust(folded)
-        color = "#2196F3" if r["prob"] >= 0.5 else "#9E9E9E"
+    for ax, p in zip(axes, panels):
+        flux_norm = normalize_robust(p["folded"])
+        color = "#2196F3" if p["is_planet"] else "#9E9E9E"
         ax.plot(phase, flux_norm, linewidth=0.9, color=color)
         ax.axvline(0, color="red", linewidth=0.7, alpha=0.6, linestyle="--")
-        verdict = "CON PLANETA" if r["prob"] >= 0.5 else "SIN PLANETA"
-        ax.set_title(f"{r['name']}\nP={r['period']:.3f}d | p={r['prob']:.2f} → {verdict}",
+        verdict = "CON PLANETA" if p["is_planet"] else "SIN PLANETA"
+        ax.set_title(f"{p['title']}\nP={p['period']:.3f}d | p={p['prob']:.2f} → {verdict}",
                      fontsize=8, color=color)
         ax.set_xlabel("Fase", fontsize=7)
         ax.set_ylabel("Flujo norm.", fontsize=7)
         ax.tick_params(labelsize=6)
 
-    for ax in axes[len(valid):]:
+    for ax in axes[len(panels):]:
         ax.set_visible(False)
 
     plt.suptitle("NewWorlds — Predicciones sobre datos reales", fontsize=10, y=1.02)
@@ -246,6 +274,12 @@ def main():
                         help="TIC IDs de TESS (ej: --tic 150428135 260647166)")
     parser.add_argument("--kic", nargs="+", type=int, metavar="ID",
                         help="KIC IDs de Kepler (ej: --kic 757450)")
+    parser.add_argument("--max-planets", type=int, default=5,
+                        help="Máx planetas a buscar por estrella (default: 5)")
+    parser.add_argument("--sde-min", type=float, default=7.0,
+                        help="SDE mínimo de TLS para seguir buscando más planetas (default: 7.0)")
+    parser.add_argument("--threshold", type=float, default=0.5,
+                        help="Umbral de probabilidad para declarar planeta (default: 0.5)")
     args = parser.parse_args()
 
     if args.tic or args.kic:
@@ -262,18 +296,20 @@ def main():
     print(f"\nCargando modelo desde {MODEL_PATH}...")
     model = load_model()
     print(f"Modelo cargado. Dispositivo: {DEVICE}")
-    print(f"\nAnalizando {len(stars)} estrellas...\n")
+    print(f"\nAnalizando {len(stars)} estrellas (máx {args.max_planets} planeta(s) c/u)...\n")
 
     results = []
-    folded_curves = []
+    all_panels = []
 
     for name, star_id, mission in stars:
-        r, folded = analyze_star(name, star_id, mission, model)
+        r, panels = analyze_star(name, star_id, mission, model,
+                                 max_planets=args.max_planets, sde_min=args.sde_min,
+                                 threshold=args.threshold)
         results.append(r)
-        folded_curves.append(folded)
+        all_panels.extend(panels)
 
     print_summary(results)
-    save_plot(results, folded_curves)
+    save_plot(all_panels)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import matplotlib
 matplotlib.use("Agg")  # Backend no interactivo, evita bloquear procesos en background
 import matplotlib.pyplot as plt
 from sklearn.metrics import roc_auc_score, classification_report
-from tqdm import tqdm
+from progress import tqdm
 
 sys.path.insert(0, os.path.dirname(__file__))
 from model import TransitClassifier, count_parameters

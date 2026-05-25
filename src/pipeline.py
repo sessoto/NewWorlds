@@ -20,6 +20,27 @@ import lightkurve as lk
 warnings.filterwarnings("ignore")
 
 
+def _safe_stitch(lc_collection):
+    """Une los sectores/trimestres en una sola curva.
+
+    Algunas curvas TESS traen la columna 'quality' con dtype incompatible entre
+    sectores (ej. str32 vs int32), lo que rompe el vstack interno de .stitch().
+    No usamos 'quality' después de descargar (el quality_bitmask ya filtró), así
+    que la coercionamos a int32 consistente y dejamos que .stitch() haga la unión
+    — preserva el manejo correcto de formatos/escalas de tiempo entre sectores.
+    """
+    try:
+        return lc_collection.stitch()
+    except Exception:
+        for one in lc_collection:
+            if "quality" in one.colnames:
+                try:
+                    one["quality"] = np.asarray(one["quality"], dtype=np.int32)
+                except (ValueError, TypeError):
+                    one["quality"] = np.zeros(len(one), dtype=np.int32)
+        return lc_collection.stitch()
+
+
 def download_and_clean(star_id: str, mission: str = "Kepler",
                        min_points: int = 200,
                        flatten_window: int = 401,
@@ -55,7 +76,11 @@ def download_and_clean(star_id: str, mission: str = "Kepler",
         if lc_collection is None or len(lc_collection) == 0:
             return None
 
-        lc = lc_collection.stitch() if hasattr(lc_collection, "stitch") else lc_collection[0]
+        lc = _safe_stitch(lc_collection) if hasattr(lc_collection, "stitch") else lc_collection[0]
+        if lc is None:
+            if verbose:
+                print(f"    No se pudo unir los sectores de {star_id}")
+            return None
     except Exception as e:
         if verbose:
             print(f"    Error descargando {star_id}: {e}")

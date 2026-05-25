@@ -27,7 +27,7 @@ import matplotlib.pyplot as plt
 from torch.utils.data import DataLoader
 from sklearn.model_selection import StratifiedGroupKFold, train_test_split
 from sklearn.metrics import roc_auc_score, classification_report
-from tqdm import tqdm
+from progress import tqdm
 
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier, count_parameters

@@ -44,19 +44,21 @@ def load_model() -> FoldedTransitClassifier:
 
     if os.path.exists(model_path) and os.path.exists(cv_path):
         with open(cv_path) as f:
-            cfg = json.load(f).get("best_config", {})
-        # TODO(dual-view): este script solo soporta vista global. Para cargar un
-        # checkpoint dual-view (use_local_view=True) hay que (1) instanciar con
-        # use_local_view + conv/kernel params del best_config y (2) hacer que
-        # predict_folded cargue la vista local desde data/folded_local/ y la pase
-        # a model(x, sf, x_local=...). Mientras tanto, falla con checkpoints
-        # dual-view por mismatch de state_dict.
+            cv = json.load(f)
+        cfg = cv.get("best_config", {})
+        use_local = bool(cv.get("use_local_view", False))
         model = FoldedTransitClassifier(
             hidden_size=cfg.get("hidden_size", 32),
             dropout=cfg.get("dropout", 0.3),
+            use_local_view=use_local,
+            num_lstm_layers=cfg.get("num_lstm_layers", 1),
+            lstm_internal_dropout=cfg.get("lstm_internal_dropout", 0.0),
+            conv_channels=(cfg.get("conv1_filters", 16), cfg.get("conv2_filters", 32)),
+            conv_kernels=(cfg.get("kernel1", 5), cfg.get("kernel2", 3)),
         ).to(DEVICE)
         model.load_state_dict(torch.load(model_path, map_location=DEVICE))
-        print(f"Modelo: best_model_cv.pth  (hidden={cfg.get('hidden_size',32)}, dropout={cfg.get('dropout',0.3)})")
+        print(f"Modelo: best_model_cv.pth  (hidden={cfg.get('hidden_size',32)}, "
+              f"dropout={cfg.get('dropout',0.3)}, local_view={use_local})")
     elif os.path.exists(fallback):
         model = FoldedTransitClassifier().to(DEVICE)
         model.load_state_dict(torch.load(fallback, map_location=DEVICE))
@@ -68,10 +70,17 @@ def load_model() -> FoldedTransitClassifier:
 
 
 @torch.no_grad()
-def predict_folded(model: FoldedTransitClassifier, flux: np.ndarray) -> float:
+def predict_folded(model: FoldedTransitClassifier, flux: np.ndarray,
+                   local_flux: np.ndarray | None = None) -> float:
     flux_norm = normalize_robust(flux)
     x  = torch.tensor(flux_norm, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(DEVICE)
     sf = torch.tensor([_transit_width_fraction(flux_norm)], dtype=torch.float32).to(DEVICE)
+    if getattr(model, "use_local_view", False):
+        if local_flux is None:
+            return 0.0  # el modelo dual-view requiere la vista local
+        local_norm = normalize_robust(local_flux)
+        xl = torch.tensor(local_norm, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(DEVICE)
+        return torch.sigmoid(model(x, sf, x_local=xl)).item()
     return torch.sigmoid(model(x, sf)).item()
 
 
@@ -112,7 +121,8 @@ def main(threshold: float = 0.5, seed: int = 42):
 
     folded_by_id = {}
     for _, row in folded_index.iterrows():
-        folded_by_id[int(row["kic_id"])] = {"path": row["path"], "label": int(row["label"])}
+        folded_by_id[int(row["kic_id"])] = {"path": row["path"], "label": int(row["label"]),
+                                            "path_local": row.get("path_local")}
 
     # KIC IDs de todos los catálogos actuales
     all_catalog_ids = confirmed_ids | set(neg_catalog["kepid"].astype(int).tolist())
@@ -158,10 +168,11 @@ def main(threshold: float = 0.5, seed: int = 42):
     for kic_id, info in folded_by_id.items():
         if kic_id not in old_train_ids:
             new_stars.append({
-                "kic_id":    kic_id,
-                "path":      info["path"],
-                "confirmed": kic_id in confirmed_ids,
-                "label":     info["label"],
+                "kic_id":     kic_id,
+                "path":       info["path"],
+                "path_local": info.get("path_local"),
+                "confirmed":  kic_id in confirmed_ids,
+                "label":      info["label"],
             })
 
     if not new_stars:
@@ -191,7 +202,11 @@ def main(threshold: float = 0.5, seed: int = 42):
     for i, star in enumerate(new_stars):
         flux = pd.read_csv(star["path"])["flux"].values.astype(np.float32)
         flux = np.nan_to_num(flux, nan=0.0, posinf=0.0, neginf=0.0)
-        prob = predict_folded(model, flux)
+        local = None
+        if star.get("path_local") and os.path.exists(star["path_local"]):
+            local = pd.read_csv(star["path_local"])["flux"].values.astype(np.float32)
+            local = np.nan_to_num(local, nan=0.0, posinf=0.0, neginf=0.0)
+        prob = predict_folded(model, flux, local_flux=local)
         pred = int(prob >= threshold)
 
         results.append({**star, "prob": prob, "pred": pred})

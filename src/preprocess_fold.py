@@ -20,8 +20,8 @@ import re
 import warnings
 import numpy as np
 import pandas as pd
+from progress import tqdm  # antes de lightkurve: neutraliza colorama antes de que lk importe tqdm
 import lightkurve as lk
-from tqdm import tqdm
 
 warnings.filterwarnings("ignore")
 
@@ -220,13 +220,23 @@ def find_tls_periods(time: np.ndarray, flux: np.ndarray,
                      n_peaks: int = 5,
                      period_min: float = 0.5,
                      period_max: float = 300.0,
-                     ) -> list[tuple[float, float, float]] | None:
+                     sde_min: float = 7.0,
+                     ) -> list[tuple[float, float, float, float]] | None:
     """
-    Top-N candidatos de período via TLS.
-    Para n_peaks=1: una sola corrida TLS, retorna el mejor (P, T0, duration).
-    Para n_peaks>1: corrida iterativa enmascarando el tránsito encontrado
-    cada vez (lento — ~n_peaks × tiempo de un TLS).
-    Retorna lista de (period_días, T0_días, duration_días) ordenada por SDE descendente.
+    Top-N candidatos de período via TLS — búsqueda multi-planeta adaptiva.
+
+    Corre TLS, registra el mejor período, enmascara sus tránsitos y vuelve a
+    correr para buscar la siguiente señal (un planeta distinto del sistema).
+    Se detiene cuando se alcanzan n_peaks candidatos o cuando una búsqueda
+    posterior ya no encuentra señal significativa (SDE < sde_min) — así una
+    estrella de 1 planeta para tras ~2 corridas en vez de gastar n_peaks×TLS.
+
+    El primer candidato siempre se retorna (aunque su SDE sea bajo) para que el
+    modelo decida planeta/no-planeta sobre la mejor señal disponible.
+
+    Costo: ~n_candidatos × tiempo de un TLS (~22 min/corrida sobre Kepler).
+    Retorna lista de (period_días, T0_días, duration_días, SDE) en orden de
+    búsqueda (más significativo primero), o None si TLS falla.
     """
     try:
         from transitleastsquares import transitleastsquares, transit_mask
@@ -240,7 +250,12 @@ def find_tls_periods(time: np.ndarray, flux: np.ndarray,
                 n_transits_min=2, show_progress_bar=False,
             )
             P, T0, dur = float(results.period), float(results.T0), float(results.duration)
-            candidates.append((P, T0, dur))
+            sde = float(getattr(results, "SDE", 0.0))
+            # Corte adaptivo: tras el primer candidato, si la señal ya no es
+            # significativa, no quedan más planetas que buscar.
+            if i >= 1 and sde < sde_min:
+                break
+            candidates.append((P, T0, dur, sde))
             if i + 1 >= n_peaks:
                 break
             mask = transit_mask(t, P, 2 * dur, T0)
