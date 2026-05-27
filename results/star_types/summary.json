@@ -1,0 +1,56 @@
+[
+  {
+    "stype": "M",
+    "n_estrellas": 32,
+    "n_evaluadas": 32,
+    "n_detectadas": 28,
+    "recall": 0.875,
+    "n_fallidas": 0,
+    "prob_media": 0.841
+  },
+  {
+    "stype": "K",
+    "n_estrellas": 100,
+    "n_evaluadas": 100,
+    "n_detectadas": 86,
+    "recall": 0.86,
+    "n_fallidas": 0,
+    "prob_media": 0.8379
+  },
+  {
+    "stype": "G",
+    "n_estrellas": 100,
+    "n_evaluadas": 100,
+    "n_detectadas": 88,
+    "recall": 0.88,
+    "n_fallidas": 0,
+    "prob_media": 0.8568
+  },
+  {
+    "stype": "F",
+    "n_estrellas": 100,
+    "n_evaluadas": 100,
+    "n_detectadas": 92,
+    "recall": 0.92,
+    "n_fallidas": 0,
+    "prob_media": 0.8847
+  },
+  {
+    "stype": "A",
+    "n_estrellas": 1,
+    "n_evaluadas": 1,
+    "n_detectadas": 1,
+    "recall": 1.0,
+    "n_fallidas": 0,
+    "prob_media": 0.9965
+  },
+  {
+    "stype": "Gigante/subgigante",
+    "n_estrellas": 58,
+    "n_evaluadas": 58,
+    "n_detectadas": 55,
+    "recall": 0.9483,
+    "n_fallidas": 0,
+    "prob_media": 0.8999
+  }
+]

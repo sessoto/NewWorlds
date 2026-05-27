@@ -1,0 +1,74 @@
+[
+  {
+    "tipo": "M",
+    "n": 32,
+    "recall": 0.875,
+    "prob_media": 0.841,
+    "rad_hit": 1.58,
+    "rad_miss": 0.67,
+    "depth_hit": 1508.35,
+    "depth_miss": 1038.85,
+    "snr_hit": 37.7,
+    "snr_miss": 13.65
+  },
+  {
+    "tipo": "K",
+    "n": 100,
+    "recall": 0.86,
+    "prob_media": 0.838,
+    "rad_hit": 2.17,
+    "rad_miss": 1.24,
+    "depth_hit": 831.45,
+    "depth_miss": 291.5,
+    "snr_hit": 34.7,
+    "snr_miss": 23.4
+  },
+  {
+    "tipo": "G",
+    "n": 100,
+    "recall": 0.88,
+    "prob_media": 0.857,
+    "rad_hit": 2.44,
+    "rad_miss": 1.67,
+    "depth_hit": 568.6,
+    "depth_miss": 259.45,
+    "snr_hit": 30.45,
+    "snr_miss": 22.4
+  },
+  {
+    "tipo": "F",
+    "n": 100,
+    "recall": 0.92,
+    "prob_media": 0.885,
+    "rad_hit": 2.54,
+    "rad_miss": 1.16,
+    "depth_hit": 377.4,
+    "depth_miss": 80.0,
+    "snr_hit": 28.7,
+    "snr_miss": 15.85
+  },
+  {
+    "tipo": "A",
+    "n": 1,
+    "recall": 1.0,
+    "prob_media": 0.997,
+    "rad_hit": 2.33,
+    "rad_miss": null,
+    "depth_hit": 95.2,
+    "depth_miss": null,
+    "snr_hit": 29.9,
+    "snr_miss": null
+  },
+  {
+    "tipo": "Gigante/subgigante",
+    "n": 58,
+    "recall": 0.948,
+    "prob_media": 0.9,
+    "rad_hit": 4.98,
+    "rad_miss": 1.84,
+    "depth_hit": 291.0,
+    "depth_miss": 61.0,
+    "snr_hit": 31.0,
+    "snr_miss": 14.2
+  }
+]
