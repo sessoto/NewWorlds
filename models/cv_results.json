@@ -1,31 +1,31 @@
 {
   "study_name": "newworlds_local",
   "use_local_view": true,
-  "n_trials_completed": 22,
-  "n_trials_pruned": 42,
-  "best_trial_number": 44,
+  "n_trials_completed": 20,
+  "n_trials_pruned": 80,
+  "best_trial_number": 85,
   "best_config": {
-    "lr": 0.0023279689657983034,
-    "hidden_size": 32,
-    "dropout": 0.13287241082527448,
-    "weight_decay": 6.095879314219062e-07,
-    "batch_size": 32,
-    "num_lstm_layers": 1,
-    "lstm_internal_dropout": 0.0,
-    "conv1_filters": 16,
+    "lr": 0.0015288029175811251,
+    "hidden_size": 64,
+    "dropout": 0.07152481577916195,
+    "weight_decay": 5.94297838410696e-07,
+    "batch_size": 16,
+    "num_lstm_layers": 2,
+    "lstm_internal_dropout": 0.30019564366042695,
+    "conv1_filters": 8,
     "conv2_filters": 64,
-    "kernel1": 5,
-    "kernel2": 5
+    "kernel1": 7,
+    "kernel2": 3
   },
-  "best_cv_auc": 0.9931564862729927,
-  "best_cv_std": 0.004661613650458159,
+  "best_cv_auc": 0.9723010000089047,
+  "best_cv_std": 0.0064645805951363345,
   "best_cv_folds": [
-    0.9845,
-    0.9946,
-    0.9967,
-    0.9974,
-    0.9926
+    0.9667,
+    0.9746,
+    0.9629,
+    0.9801,
+    0.9772
   ],
-  "test_auc": 0.9750000000000001,
-  "retrain_elapsed_min": 2.6
+  "test_auc": 0.9726702508960574,
+  "retrain_elapsed_min": 3.9
 }

@@ -1,0 +1,30 @@
+{
+  "study_name": "newworlds_local",
+  "n_trials_completed": 20,
+  "n_trials_pruned": 80,
+  "use_local_view": true,
+  "best_config": {
+    "lr": 0.0015288029175811251,
+    "hidden_size": 64,
+    "dropout": 0.07152481577916195,
+    "weight_decay": 5.94297838410696e-07,
+    "batch_size": 16,
+    "num_lstm_layers": 2,
+    "lstm_internal_dropout": 0.30019564366042695,
+    "conv1_filters": 8,
+    "conv2_filters": 64,
+    "kernel1": 7,
+    "kernel2": 3
+  },
+  "best_cv_auc": 0.9723010000089047,
+  "best_cv_std": 0.0064645805951363345,
+  "best_cv_folds": [
+    0.9667,
+    0.9746,
+    0.9629,
+    0.9801,
+    0.9772
+  ],
+  "test_auc": 0.9771057347670251,
+  "elapsed_min": 644.8
+}
