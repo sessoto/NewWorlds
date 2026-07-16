@@ -109,7 +109,10 @@ def add_title_page(doc):
 
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    r = p.add_run(date.today().strftime("%d de %B de %Y").replace("May", "mayo"))
+    _MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+              "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+    hoy = date.today()
+    r = p.add_run(f"{hoy.day} de {_MESES[hoy.month - 1]} de {hoy.year}")
     r.font.size = Pt(11)
 
     doc.add_page_break()
@@ -196,9 +199,25 @@ def write_resumen(doc):
         "(Shallue & Vanderburg, 2018), búsqueda Bayesiana de hiperparámetros con "
         "Optuna, integración del algoritmo Transit Least Squares (Hippke & Heller, "
         "2019) para detección de período en inferencia, y eliminación de fuga de "
-        "información entre splits mediante GroupKFold por identificador estelar. "
-        "El techo realista de AUC estimado tras completar el roadmap se sitúa "
-        "entre 0.95 y 0.97.")
+        "información entre splits mediante GroupKFold por identificador estelar.")
+    para(doc,
+        "En una segunda fase de desarrollo, el dataset se rediseñó en dos etapas. "
+        "Primero se corrigió el tratamiento de sistemas multi-planeta: cada objeto "
+        "de interés (KOI) confirmado pasó a ser una muestra independiente con su "
+        "propia efeméride, elevando el número de positivos de 678 a 983. Sobre este "
+        "conjunto más difícil, una búsqueda Bayesiana honesta reveló que el AUC "
+        "de validación cruzada real es de 0.972 — no el 0.993 que reportaba una "
+        "métrica obsoleta heredada del dataset anterior. Posteriormente, el filtro "
+        "estelar de tipo solar se eliminó por completo, ampliando la cobertura a "
+        "las 1973 estrellas anfitrionas confirmadas de Kepler de todos los tipos "
+        "espectrales (F, G, K, M y gigantes) y llevando el conjunto plegado a 4758 "
+        "muestras. Un experimento de generalización confirmó que el modelo, "
+        "entrenado originalmente solo con estrellas tipo Sol, reconoce tránsitos en "
+        "todos los tipos con recall entre 86 % y 95 %, y que su limitación real es "
+        "la detectabilidad (planetas pequeños y poco profundos), no el tipo de "
+        "estrella anfitriona. El modelo final, reentrenado sobre el dataset "
+        "ampliado, mejora en AUC, recall y precisión respecto al anterior cuando "
+        "ambos se evalúan sobre el mismo conjunto de prueba independiente.")
 
 
 def write_intro(doc):
@@ -364,28 +383,70 @@ def write_datos(doc):
         "fácilmente confundibles con tránsitos planetarios.",
     ])
 
-    heading(doc, "3.2 Construcción del dataset experimental", level=2)
+    heading(doc, "3.2 Evolución del dataset", level=2)
     para(doc,
-        "El dataset experimental utilizado consta de 1778 curvas de luz con la "
-        "siguiente composición:")
+        "El conjunto de entrenamiento atravesó tres configuraciones sucesivas a "
+        "lo largo del proyecto. Comprender esta evolución es importante porque "
+        "las métricas reportadas en la literatura interna del proyecto "
+        "corresponden a datasets de dificultad creciente y no son directamente "
+        "comparables entre sí.")
+
+    bold_run(para(doc, ""), "Etapa 1 — Dataset experimental inicial (1778 muestras).").italic = False
+    para(doc, "Composición original con filtro estelar de tipo solar "
+              "(5300 ≤ Teff ≤ 6300 K, 4.0 ≤ log g ≤ 4.5):")
     bullets(doc, [
         "678 positivos: estrellas con planeta confirmado (koi_disposition = "
-        "CONFIRMED) en parámetros estelares solares (5300 ≤ Teff ≤ 6300 K, "
-        "4.0 ≤ log g ≤ 4.5). Limitado por el techo del catálogo NEA filtrado.",
+        "CONFIRMED). Una única muestra por estrella.",
         "791 negativos clase 'FP KOI': estrellas con disposición FALSE "
-        "POSITIVE. Estos son los negativos más difíciles, dado que la pipeline "
-        "DR25 los detectó como candidatos antes de descartarlos.",
-        "309 negativos clase 'no-KOI': estrellas tipo solar que no aparecen en "
-        "ninguna lista KOI ni en el catálogo de binarias eclipsantes.",
+        "POSITIVE. Son los negativos más difíciles, dado que la pipeline DR25 "
+        "los detectó como candidatos antes de descartarlos.",
+        "309 negativos clase 'no-KOI': estrellas tipo solar ausentes de toda "
+        "lista KOI y del catálogo de binarias eclipsantes.",
+    ])
+
+    bold_run(para(doc, ""), "Etapa 2 — Corrección multi-planeta (1959 muestras).").italic = False
+    para(doc,
+        "El pipeline original aplicaba drop_duplicates(kepid), reteniendo un "
+        "único KOI por estrella. En sistemas multi-planeta esto descartaba "
+        "tránsitos reales y confundía el etiquetado (una estrella con un planeta "
+        "confirmado y un falso positivo podía entrar solo como negativo). Se "
+        "eliminó esa deduplicación: cada KOI es ahora una muestra independiente "
+        "con su propia efeméride (koi_period, koi_time0bk). El número de "
+        "positivos subió de 678 a 983 (+45 %), con un total de 1959 muestras "
+        "plegadas (983 positivos, 976 negativos). Para evitar fuga de "
+        "información, todas las muestras de un mismo kepid se mantienen en el "
+        "mismo fold mediante GroupKFold (véase sección 6.2).")
+
+    bold_run(para(doc, ""), "Etapa 3 — Ampliación a todos los tipos estelares (4758 muestras).").italic = False
+    para(doc,
+        "El filtro estelar de tipo solar limitaba el universo a ~678 estrellas "
+        "anfitrionas. Un experimento de generalización (sección 7.10) demostró "
+        "que el modelo reconoce tránsitos en todos los tipos espectrales, lo que "
+        "justificó eliminar el filtro por completo. El catálogo pasó a cubrir las "
+        "1973 estrellas anfitrionas confirmadas de Kepler (prácticamente el "
+        "universo total: 1974), con temperaturas efectivas entre 2703 K y "
+        "9565 K — incluyendo enanas M, estrellas F/A y gigantes. La composición "
+        "final del conjunto plegado es:")
+    bullets(doc, [
+        "2741 positivos (label = 1): KOIs confirmados de 1973 estrellas de "
+        "todos los tipos espectrales.",
+        "2017 negativos (label = 0): predominantemente FP KOIs, complementados "
+        "con estrellas no-KOI, filtrando en ambos casos las binarias "
+        "eclipsantes del catálogo Slawson (2011).",
     ])
     para(doc,
+        "En esta etapa se corrigió además un sesgo del filtro de binarias "
+        "eclipsantes: originalmente solo se aplicaba a los negativos no-KOI, "
+        "dejando entrar como negativos 1186 estrellas FP-KOI que en realidad son "
+        "binarias eclipsantes (25 % del pool de FP KOIs). El filtro ahora se "
+        "aplica a ambas fuentes de negativos.")
+    para(doc,
         "La elección de FP KOIs como negativos predominantes — en lugar de "
-        "estrellas no-KOI — incrementa la dificultad del problema pero hace que "
-        "el modelo aprenda a discriminar lo que importa: no es 'tránsito vs "
-        "ruido', sino 'tránsito planetario real vs señal periódica engañosa'. "
-        "El AUC test resultante (0.908) es por tanto menor que el de versiones "
-        "anteriores con dataset más fácil (0.964), pero mucho más informativo "
-        "del rendimiento esperado en producción.")
+        "estrellas no-KOI — incrementa deliberadamente la dificultad: el problema "
+        "deja de ser 'tránsito vs ruido' para volverse 'tránsito planetario real "
+        "vs señal periódica engañosa'. Los AUC obtenidos son por tanto menores "
+        "que los de versiones con negativos triviales, pero mucho más "
+        "informativos del rendimiento esperado en producción.")
 
 
 def write_pipeline(doc):
@@ -534,8 +595,10 @@ def write_modelo(doc):
 def write_mejoras(doc):
     chapter(doc, "Capítulo 6. Mejoras implementadas")
     para(doc,
-        "Este capítulo documenta las siete mejoras principales implementadas "
-        "durante la sesión de auditoría y mejora del pipeline. Cada una "
+        "Este capítulo documenta las mejoras implementadas en el pipeline. Las "
+        "secciones 6.1 a 6.7 corresponden a la sesión de auditoría inicial "
+        "(Tier 1); las secciones 6.8 a 6.10 documentan una segunda tanda de "
+        "trabajo posterior, centrada en el rediseño del dataset. Cada mejora "
         "corresponde a uno o más commits en la rama experimental del "
         "repositorio.")
 
@@ -691,6 +754,46 @@ def write_mejoras(doc):
         "sin abortar el batch completo.",
     ])
 
+    heading(doc, "6.8 Tratamiento de sistemas multi-planeta", level=2)
+    para(doc,
+        "Se eliminó el drop_duplicates(kepid) que retenía un único KOI por "
+        "estrella. Cada KOI confirmado pasó a ser una muestra independiente, "
+        "nombrada KIC_<kepid>_<koi>_label<L>.csv, plegada con su propia "
+        "efeméride del catálogo. Esto elevó los positivos de 678 a 983 y, más "
+        "importante, corrigió etiquetados erróneos en sistemas donde coexisten "
+        "planetas confirmados y falsos positivos. La detección multi-planeta se "
+        "extendió también a la inferencia: predict.py busca hasta cinco "
+        "candidatos por estrella con un corte adaptativo por significancia "
+        "(SDE), clasificando cada uno por separado.")
+
+    heading(doc, "6.9 Ampliación a todos los tipos estelares y filtro EB", level=2)
+    para(doc,
+        "El filtro estelar de download.py se volvió configurable (flag "
+        "--all-star-types), permitiendo cubrir el universo completo de "
+        "estrellas anfitrionas confirmadas de Kepler en lugar de solo el tipo "
+        "solar. Se corrigieron además dos defectos del muestreo de negativos:")
+    bullets(doc, [
+        "El filtro de binarias eclipsantes (Slawson 2011) solo se aplicaba a "
+        "los negativos no-KOI; ahora se aplica también a los FP KOIs, "
+        "descartando 1186 binarias eclipsantes que entraban como negativos.",
+        "El join con el catálogo Berger pasó de inner a left, evitando "
+        "descartar silenciosamente estrellas anfitrionas ausentes de Gaia.",
+        "La selección de negativos prioriza las estrellas ya descargadas, "
+        "evitando desperdiciar trabajo previo al ampliar el catálogo.",
+    ])
+
+    heading(doc, "6.10 Corrección del cruce por KOI en diagnóstico", level=2)
+    para(doc,
+        "El script diagnose_errors.py cruzaba los errores del modelo contra "
+        "NEA colapsando por estrella (quedándose con el KOI de mayor "
+        "koi_score). En sistemas multi-planeta —el 27.9 % del dataset— esto "
+        "asignaba a cada error los parámetros de un KOI distinto al que la "
+        "muestra realmente representaba, y de forma sesgada: el KOI de mayor "
+        "score tiende a ser el más grande y profundo, de modo que los errores "
+        "se reportaban como más fáciles de lo que eran. Se corrigió cruzando "
+        "por el par (kepid, koi_id) exacto, con un respaldo por estrella solo "
+        "para negativos sin KOI propio.")
+
 
 def write_estado(doc):
     chapter(doc, "Capítulo 7. Estado actual y resultados")
@@ -745,9 +848,10 @@ def write_estado(doc):
         "y TLS para inferencia per-estrella (aproximadamente 22 minutos por "
         "estrella).")
 
-    heading(doc, "7.4 Estado del dataset regenerado", level=2)
+    heading(doc, "7.4 Estado del dataset regenerado (Fase 1)", level=2)
     para(doc,
-        "Tras la regeneración completa con el pipeline corregido:")
+        "Tras la regeneración completa con el pipeline corregido, en la Fase 1 "
+        "(previa a la corrección multi-planeta) el dataset era:")
     bullets(doc, [
         "data/folded/: 1778 archivos (vista global, 200 bins cada uno).",
         "data/folded_local/: 1767 archivos (vista local, 61 bins). Los 11 "
@@ -755,8 +859,19 @@ def write_estado(doc):
         "vía BLS falla (curvas demasiado cortas o ruidosas).",
         "Composición: 678 label=1 (positivos), 1100 label=0 (negativos).",
     ])
+    para(doc,
+        "Este es el punto de partida; las secciones 7.8 a 7.12 documentan cómo "
+        "el dataset creció hasta las 4758 muestras actuales y cómo cambiaron las "
+        "métricas en consecuencia.")
 
     heading(doc, "7.5 Métricas obtenidas tras Fase 1 (Optuna + reentreno)", level=2)
+    para(doc,
+        "Nota: las métricas de esta sección corresponden al hito de Fase 1 "
+        "(dataset de 1778 muestras, un único KOI por estrella). Una "
+        "reevaluación honesta posterior (sección 7.9) mostró que el AUC CV de "
+        "0.9932 estaba inflado por proceder de un estudio sobre datos "
+        "anteriores; el valor real sobre el dataset multi-planeta es ≈ 0.972. "
+        "Se conserva esta sección como registro histórico del proceso.")
     para(doc,
         "Tras regenerar el dataset con la normalización corregida y ejecutar "
         "una corrida parcial de Optuna (64 trials de los 100 planificados: "
@@ -841,25 +956,148 @@ def write_estado(doc):
         "las efemérides del catálogo NEA varía entre estrellas, "
         "introduciendo cierta ambigüedad en las etiquetas.")
 
+    heading(doc, "7.8 Corrección multi-planeta del dataset", level=2)
+    para(doc,
+        "La Fase 1 arrastraba una limitación de etiquetado: al retener un único "
+        "KOI por estrella, los sistemas multi-planeta perdían tránsitos reales. "
+        "Un caso documentado es KIC 9230021, con cuatro KOIs (un planeta "
+        "confirmado, dos candidatos y un falso positivo): el dataset lo incluía "
+        "únicamente como negativo, plegado al período del falso positivo, sin "
+        "que el modelo llegara a ver nunca el tránsito del planeta confirmado.")
+    para(doc,
+        "Al tratar cada KOI como muestra independiente, los positivos pasaron de "
+        "678 a 983 (+45 %). Reentrenado sobre este conjunto más realista y "
+        "difícil, el modelo alcanzó un AUC test de 0.9750 sobre un test set de "
+        "299 muestras. La leve caída respecto al 0.9896 de Fase 1 no es una "
+        "regresión: refleja un conjunto de prueba genuinamente más difícil (más "
+        "FP KOIs, señales más sutiles) y un etiquetado más honesto.")
+
+    heading(doc, "7.9 Reevaluación honesta con Optuna", level=2)
+    para(doc,
+        "El valor de AUC CV de 0.9932 asociado al trial #44 provenía de un "
+        "estudio Optuna ejecutado sobre el dataset anterior (single-planet, una "
+        "sola característica auxiliar), y había quedado obsoleto (stale) en el "
+        "archivo cv_results.json. Para obtener un número defendible se ejecutó "
+        "una búsqueda Optuna completamente nueva (100 trials, 5 folds, "
+        "aproximadamente 10.7 horas) sobre el dataset multi-planeta regenerado.")
+    para(doc, "Resultado de la búsqueda honesta:")
+    bullets(doc, [
+        "AUC de validación cruzada real: 0.9723 ± 0.0065 "
+        "(folds: 0.967, 0.975, 0.963, 0.980, 0.977).",
+        "Coherente con el AUC test (0.972–0.977), lo que indica ausencia de "
+        "sobreajuste — a diferencia del 0.9932 previo, inflado en ≈ 0.02.",
+        "Configuración ganadora: trial #85 — hidden_size=64, 2 capas BiLSTM, "
+        "conv1=8, conv2=64, kernel1=7, kernel2=3, lr=0.00153, "
+        "dropout interno LSTM=0.30, ~200 000 parámetros entrenables.",
+    ])
+    para(doc,
+        "El trial #85 se adoptó como modelo de producción reemplazando al #44. "
+        "La decisión priorizó la honestidad metodológica: sus métricas se miden "
+        "sobre los datos actuales, mientras que atribuir el 0.972 a la "
+        "arquitectura del #44 (cuyo CV honesto nunca se midió) sería incorrecto. "
+        "Ambas configuraciones resultan estadísticamente equivalentes en test "
+        "(≈ 0.973 vs 0.975).")
+
+    heading(doc, "7.10 Generalización por tipo de estrella", level=2)
+    para(doc,
+        "Antes de ampliar el dataset se verificó empíricamente si un modelo "
+        "entrenado exclusivamente con estrellas tipo Sol es capaz de reconocer "
+        "tránsitos alrededor de otros tipos espectrales. Se evaluó sobre 391 "
+        "planetas confirmados de distintos anfitriones (sin binarias "
+        "eclipsantes), plegando cada uno a su período conocido del catálogo.")
+    para(doc, "Recall por tipo espectral:")
+    bullets(doc, [
+        "Gigantes: 94.8 % (n=58).",
+        "F: 92 % (n=100).",
+        "G (tipo de entrenamiento): 88 % (n=100).",
+        "M (enanas rojas): 87.5 % (n=32).",
+        "K (naranjas): 86 % (n=100).",
+        "A: 100 % (n=1).",
+    ])
+    para(doc,
+        "El rango es estrecho (86–95 %) y ningún tipo colapsa. El hallazgo clave "
+        "es que, en todos los tipos, los planetas no detectados son "
+        "sistemáticamente más pequeños y de tránsito menos profundo que los "
+        "detectados (por ejemplo, radio medio 0.67 vs 1.58 R⊕ en enanas M). La "
+        "limitación real del modelo es por tanto la detectabilidad "
+        "(planetas pequeños, baja relación señal-ruido), no el tipo de estrella "
+        "anfitriona. La morfología del tránsito aprendida en estrellas G se "
+        "transfiere limpiamente a M, K, F y gigantes. Este resultado justificó "
+        "eliminar el filtro estelar (sección 7.11).")
+
+    heading(doc, "7.11 Ampliación a todos los tipos estelares", level=2)
+    para(doc,
+        "Se eliminó el filtro de tipo solar y se descargó el universo completo "
+        "de estrellas anfitrionas confirmadas de Kepler. El resultado:")
+    bullets(doc, [
+        "Catálogo: 1973 estrellas anfitrionas por clase (positivos y "
+        "negativos), Teff entre 2703 K y 9565 K.",
+        "Curvas descargadas: 3896 de 3905 estrellas (99.8 %); las 9 restantes "
+        "no ofrecen productos oficiales de Kepler legibles por lightkurve "
+        "(solo productos comunitarios HLSP/IRIS).",
+        "Conjunto plegado final: 4758 muestras (2741 positivos, 2017 "
+        "negativos), casi el triple del dataset de Fase 1.",
+    ])
+
+    heading(doc, "7.12 Modelo final y comparación rigurosa", level=2)
+    para(doc,
+        "La configuración del trial #85 se reentrenó sobre el dataset ampliado "
+        "de 4758 muestras (early stopping en época 23, ~8 minutos en CPU). "
+        "Sobre su test set held-out de 730 muestras obtuvo AUC 0.9458 y recall "
+        "de planetas 0.91. Este valor no es directamente comparable con los "
+        "anteriores porque el test set es más grande y diverso (incluye tipos "
+        "estelares nuevos y más FP KOIs).")
+    para(doc,
+        "Para responder honestamente si el modelo ampliado mejora al anterior, "
+        "se evaluaron ambos modelos sobre el mismo conjunto de prueba, "
+        "excluyendo toda muestra que el modelo antiguo hubiese visto en "
+        "entrenamiento (525 curvas limpias, sin fuga de información para "
+        "ninguno de los dos):")
+    bullets(doc, [
+        "AUC: 0.9352 (modelo 1959) → 0.9428 (modelo 4758).",
+        "Recall de planetas: 0.9196 → 0.9228.",
+        "Precisión de planetas: 0.8693 → 0.8858.",
+    ])
+    para(doc,
+        "El modelo entrenado con el dataset ampliado supera al anterior en las "
+        "tres métricas, incluso partiendo con desventaja (se le retiraron al "
+        "modelo antiguo las muestras que le habrían dado ventaja por fuga). Las "
+        "mejoras son modestas (recall +0.3 puntos, precisión +1.6, AUC +0.8), "
+        "consistentes con la interpretación de que la arquitectura ya estaba "
+        "cerca de su techo y que un salto mayor requeriría una nueva búsqueda "
+        "Bayesiana sobre estos datos o la incorporación de tránsitos sintéticos "
+        "(Capítulo 8). El modelo antiguo se conserva íntegro como respaldo "
+        "versionado.")
+
 
 def write_futuro(doc):
     chapter(doc, "Capítulo 8. Trabajo futuro")
 
     heading(doc, "8.1 Tier 2: mejoras de impacto medio-alto", level=2)
-    para(doc, "Mejoras identificadas en la auditoría pero no implementadas en la "
-              "sesión actual, ordenadas por impacto esperado:")
+    para(doc, "Mejoras identificadas en la auditoría, ordenadas por impacto "
+              "esperado. Se indica cuáles ya fueron abordadas:")
     bullets(doc, [
         "Inyección sintética con BATMAN: utilizar el paquete batman-package "
         "para inyectar tránsitos de parámetros físicos conocidos en estrellas "
-        "no-KOI confirmadas. Genera positivos infinitos con etiqueta "
-        "perfecta y cubre el régimen de planetas pequeños subrepresentado "
-        "en el catálogo Kepler. Impacto estimado: +0.02 a +0.05 AUC.",
+        "no-KOI confirmadas. Genera positivos con etiqueta perfecta y cubre el "
+        "régimen de planetas pequeños subrepresentado — precisamente el punto "
+        "ciego identificado en la sección 7.10. Es la mejora pendiente de mayor "
+        "prioridad. Impacto estimado: +0.02 a +0.05 AUC.",
+        "Nueva búsqueda Optuna sobre el dataset ampliado (4758 muestras): la "
+        "configuración actual (trial #85) fue optimizada sobre el dataset de "
+        "1959 muestras. Una búsqueda fresca sobre los datos completos podría "
+        "encontrar una arquitectura mejor adaptada a la mayor diversidad de "
+        "tipos estelares. Impacto estimado: +0.01 a +0.03 AUC.",
         "KOI CANDIDATE como positivos adicionales: el filtro actual usa "
-        "solo CONFIRMED. Incluir CANDIDATE duplicaría el número de positivos "
-        "disponibles. Impacto estimado: +0.01 a +0.03 AUC.",
-        "Características auxiliares enriquecidas: extender shape_feat con "
-        "profundidad primaria, SNR estimado, asimetría, log(período), "
-        "duration/period ratio. Impacto estimado: +0.01 a +0.03 AUC.",
+        "solo CONFIRMED. Incluir CANDIDATE (filtrando por koi_score) "
+        "aumentaría el número de positivos disponibles. Impacto estimado: "
+        "+0.01 a +0.03 AUC.",
+        "[Descartada empíricamente] Características auxiliares enriquecidas "
+        "(profundidad, SNR, asimetría): se probaron y no mejoran, por ser "
+        "estadísticas globales que la Conv1D+BiLSTM ya extrae. Los rasgos con "
+        "información nueva serían los derivados del período (log-período, "
+        "duration/period ratio, profundidad odd/even), que requieren propagar "
+        "el período hasta el dataset.",
         "Test-time augmentation y ensemble: promediar predicciones sobre "
         "múltiples shifts pequeños y combinar los top-5 modelos del CV. "
         "Impacto estimado: +0.01 a +0.02 AUC.",
@@ -902,39 +1140,41 @@ def write_futuro(doc):
         "validación científica de candidatos descubiertos.",
     ])
 
-    heading(doc, "8.3 Roadmap recomendado por fases", level=2)
-    para(doc, "Plan de ejecución propuesto, asumiendo disponibilidad del notebook "
-              "para corridas multi-día:")
+    heading(doc, "8.3 Roadmap: fases completadas y pendientes", level=2)
 
-    para(doc, "Fase 1 — Optuna sobre dataset actual (3-7 días):")
-    bullets(doc, [
-        "Regenerar data/folded/ y data/folded_local/ con preprocess_fold.py "
-        "(aproximadamente 1 hora con BLS).",
-        "Lanzar train_optuna.py --local --n_trials 100 --n_folds 5 "
-        "(aproximadamente 10-17 horas; soporta resume con --resume).",
-        "Ejecutar diagnose_errors.py post-reentreno para identificar el "
-        "modo de falla dominante y priorizar Tier 2.",
-    ])
+    bold_run(para(doc, ""), "Fase 1 — Optuna sobre dataset regenerado. COMPLETADA.").italic = False
+    para(doc,
+        "Se regeneró el dataset con la normalización corregida y se ejecutó la "
+        "búsqueda Bayesiana. Materializó el trial #44 (Fase 1) y, tras la "
+        "corrección multi-planeta, el trial #85 con AUC CV honesto de 0.9723 "
+        "(secciones 7.5–7.9).")
 
-    para(doc, "Fase 2 — Batch TLS para positivos en modo BLS (10-14 días):")
-    bullets(doc, [
-        "preprocess_fold.py --mode bls --use-tls — corrida idempotente que "
-        "puede dividirse en bloques arbitrarios (Ctrl-C seguro, re-corrida "
-        "salta archivos ya procesados).",
-        "Flag --limit N para procesar bloques explícitos.",
-        "Impacto estimado: +0.02 a +0.05 AUC.",
-    ])
+    bold_run(para(doc, ""), "Fase 2 — Ampliación del dataset a todos los tipos estelares. COMPLETADA.").italic = False
+    para(doc,
+        "Verificada la generalización por tipo estelar (sección 7.10), se "
+        "eliminó el filtro solar y se descargó el universo completo de "
+        "anfitrionas confirmadas de Kepler: 4758 muestras plegadas. El modelo "
+        "reentrenado supera al anterior en las tres métricas principales "
+        "(sección 7.12).")
 
-    para(doc, "Fase 3 — Inyección sintética y reentreno final:")
+    bold_run(para(doc, ""), "Fase 3 — Inyección sintética y reentreno final. PENDIENTE.").italic = False
+    para(doc, "Es el siguiente paso natural, dirigido al punto ciego "
+              "identificado (planetas pequeños y de tránsito poco profundo):")
     bullets(doc, [
         "Implementar src/inject_synthetic.py utilizando batman-package "
         "(ya instalado como dependencia de TLS).",
-        "Generar 500-1000 positivos sintéticos con parámetros físicos "
-        "variados, especialmente en el régimen de planetas pequeños y "
-        "órbitas largas.",
-        "Reentrenar con el dataset extendido vía train_optuna.py --resume.",
+        "Generar positivos sintéticos con parámetros físicos variados, "
+        "especialmente en el régimen de planetas pequeños y órbitas largas.",
+        "Reentrenar con el dataset extendido y, opcionalmente, correr una "
+        "nueva búsqueda Optuna sobre los 4758+ muestras.",
         "Techo realista AUC: 0.95 a 0.97.",
     ])
+
+    para(doc,
+        "Como opción avanzada independiente, el pipeline soporta reemplazar BLS "
+        "por TLS en el preprocesamiento batch de los positivos "
+        "(preprocess_fold.py --mode bls --use-tls, idempotente y divisible en "
+        "bloques), a un costo estimado mucho mayor de cómputo.")
 
 
 def write_referencias(doc):
@@ -1060,6 +1300,36 @@ def write_apendice_commits(doc):
         r.bold = True
         r2 = p.add_run(msg)
         r2.font.size = Pt(10)
+
+    para(doc, "")
+    para(doc, "Segunda tanda de trabajo (rediseño del dataset, posterior a la "
+              "auditoría inicial):")
+    later_commits = [
+        ("cca520e", "Add thesis-style project document + preprocess robustness"),
+        ("782da30", "Fase 1 finalizada: AUC test 0.9896 con Trial #44 de Optuna"),
+        ("b7fabdf", "Publica proyecto completo + fix multi-planeta "
+         "(678->983 positivos)"),
+        ("3102733", "Multi-planeta en inferencia + fix tqdm/TESS/dual-view"),
+        ("5037e79", "Adopta Trial #85 de la búsqueda Optuna honesta "
+         "(dataset multi-planeta, CV real 0.9723)"),
+        ("dcf9988", "Test de generalización por tipo de estrella "
+         "(recall 86-95 % en F/G/K/M/gigantes)"),
+    ]
+    for h, msg in later_commits:
+        p = doc.add_paragraph()
+        r = p.add_run(h + "  ")
+        r.font.name = "Consolas"
+        r.font.size = Pt(9)
+        r.bold = True
+        r2 = p.add_run(msg)
+        r2.font.size = Pt(10)
+
+    para(doc, "")
+    para(doc, "Trabajo en curso (sin commitear al momento de esta revisión del "
+              "documento): ampliación del catálogo a todos los tipos estelares "
+              "con filtro EB sobre FP KOIs, descarga de 3896 curvas, replegado a "
+              "4758 muestras, corrección del cruce por KOI en diagnose_errors.py, "
+              "y reentreno del trial #85 sobre el dataset ampliado.")
 
 
 def write_glosario(doc):

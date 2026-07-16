@@ -34,7 +34,7 @@ warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(__file__))
 from model_fold import FoldedTransitClassifier
 from dataset_fold import build_datasets, make_loaders
-from preprocess_fold import load_folded_index
+from preprocess_fold import load_folded_index, _sanitize_koi_name
 from seed import set_seed
 
 set_seed(42)
@@ -98,13 +98,23 @@ def predict_test_set(model: FoldedTransitClassifier, test_loader) -> tuple[np.nd
     return probs, np.array(all_labels), test_loader.dataset.records
 
 
+NEA_COLUMNS = ["kepid", "kepoi_name", "koi_period", "koi_depth", "koi_prad",
+               "koi_duration", "koi_disposition", "koi_score", "koi_model_snr"]
+
+
 def fetch_nea_metadata(kepids: list[int]) -> pd.DataFrame:
-    """Consulta NEA para obtener koi_period, koi_depth, koi_prad de cada kepid."""
+    """Consulta NEA y retorna TODOS los KOIs de cada kepid (una fila por KOI).
+
+    No colapsa por kepid: en sistemas multi-planeta cada KOI tiene su propio
+    período/profundidad/radio, y cada muestra del dataset fue plegada sobre un
+    KOI específico. La columna `koi_safe` permite cruzar contra el `koi_id` del
+    índice, que sale del nombre de archivo (KIC_<kepid>_<koi_safe>_label<L>.csv).
+    """
     if not kepids:
-        return pd.DataFrame()
+        return pd.DataFrame(columns=NEA_COLUMNS + ["koi_safe"])
     ids = ", ".join(str(k) for k in sorted(set(kepids)))
     sql = f"""
-        SELECT kepid, koi_period, koi_depth, koi_prad, koi_duration,
+        SELECT kepid, kepoi_name, koi_period, koi_depth, koi_prad, koi_duration,
                koi_disposition, koi_score, koi_model_snr
         FROM cumulative
         WHERE kepid IN ({ids})
@@ -113,17 +123,45 @@ def fetch_nea_metadata(kepids: list[int]) -> pd.DataFrame:
         r = requests.get(NEA_TAP, params={"query": sql.strip(), "format": "csv"}, timeout=60)
         r.raise_for_status()
         df = pd.read_csv(StringIO(r.text))
-        # Si una estrella tiene varios KOIs, quedarnos con el más confiable
-        if "koi_score" in df.columns:
-            df = df.sort_values("koi_score", ascending=False).drop_duplicates(subset=["kepid"])
-        else:
-            df = df.drop_duplicates(subset=["kepid"])
         df["kepid"] = df["kepid"].astype(int)
+        df["koi_safe"] = df["kepoi_name"].map(_sanitize_koi_name)
         return df
     except Exception as e:
         print(f"  Advertencia: NEA query falló ({e}). Continuando sin metadatos.")
-        return pd.DataFrame(columns=["kepid", "koi_period", "koi_depth", "koi_prad",
-                                      "koi_duration", "koi_disposition", "koi_score", "koi_model_snr"])
+        return pd.DataFrame(columns=NEA_COLUMNS + ["koi_safe"])
+
+
+def build_metadata_lookup(nea: pd.DataFrame) -> tuple[dict, dict]:
+    """Construye (por_koi, por_kepid_fallback).
+
+    - `por_koi`: {(kepid, koi_safe) -> metadatos}. Es el cruce exacto.
+    - `por_kepid_fallback`: {kepid -> metadatos del KOI de mayor koi_score}. Solo
+      se usa para muestras sin KOI propio (negativos 'noKOI', naming legacy).
+    """
+    if nea.empty:
+        return {}, {}
+    por_koi = {
+        (int(row["kepid"]), row["koi_safe"]): row.drop(labels=["koi_safe"]).to_dict()
+        for _, row in nea.iterrows()
+    }
+    ranked = nea.sort_values("koi_score", ascending=False).drop_duplicates(subset=["kepid"])
+    por_kepid = {
+        int(row["kepid"]): row.drop(labels=["koi_safe"]).to_dict()
+        for _, row in ranked.iterrows()
+    }
+    return por_koi, por_kepid
+
+
+def lookup_metadata(kepid: int, koi_id: str, por_koi: dict, por_kepid: dict) -> tuple[pd.Series, str]:
+    """Metadatos de la muestra. Retorna (serie, procedencia) para auditar el cruce."""
+    hit = por_koi.get((kepid, koi_id))
+    if hit is not None:
+        return pd.Series(hit), "koi_exacto"
+    # 'noKOI' (negativos sin KOI) y 'legacy' no tienen KOI que cruzar.
+    fallback = por_kepid.get(kepid)
+    if fallback is not None:
+        return pd.Series(fallback), "fallback_kepid"
+    return pd.Series(dtype=object), "sin_metadatos"
 
 
 def categorize(meta: pd.Series) -> dict:
@@ -248,34 +286,35 @@ def main(threshold: float = 0.5):
     fn_records = []  # label=1, pred=0
     fp_records = []  # label=0, pred=1
     for i, rec in enumerate(records):
+        entry = {"kepid": int(rec["kic_id"]), "koi_id": rec["koi_id"], "prob": float(probs[i])}
         if labels[i] == 1 and preds[i] == 0:
-            fn_records.append({"kepid": int(rec["kic_id"]), "prob": float(probs[i])})
+            fn_records.append(entry)
         elif labels[i] == 0 and preds[i] == 1:
-            fp_records.append({"kepid": int(rec["kic_id"]), "prob": float(probs[i])})
+            fp_records.append(entry)
 
     print(f"\nFN: {len(fn_records)}  |  FP: {len(fp_records)}")
 
-    # 4. Cruzar con NEA
+    # 4. Cruzar con NEA — por (kepid, koi_id), no por kepid
     all_kepids = [r["kepid"] for r in fn_records + fp_records]
     print(f"\nConsultando NEA para {len(set(all_kepids))} kepids únicos...")
     nea = fetch_nea_metadata(all_kepids)
-    nea_by_kepid = nea.set_index("kepid").to_dict("index") if not nea.empty else {}
+    por_koi, por_kepid = build_metadata_lookup(nea)
 
     fn_categorized, fp_categorized = [], []
-    for r in fn_records:
-        meta = pd.Series(nea_by_kepid.get(r["kepid"], {}))
-        fn_categorized.append({**r, **categorize(meta),
-                                "koi_period": meta.get("koi_period"),
-                                "koi_depth": meta.get("koi_depth"),
-                                "koi_prad": meta.get("koi_prad"),
-                                "koi_disposition": meta.get("koi_disposition")})
-    for r in fp_records:
-        meta = pd.Series(nea_by_kepid.get(r["kepid"], {}))
-        fp_categorized.append({**r, **categorize(meta),
-                                "koi_period": meta.get("koi_period"),
-                                "koi_depth": meta.get("koi_depth"),
-                                "koi_prad": meta.get("koi_prad"),
-                                "koi_disposition": meta.get("koi_disposition")})
+    for src, dst in [(fn_records, fn_categorized), (fp_records, fp_categorized)]:
+        for r in src:
+            meta, origen = lookup_metadata(r["kepid"], r["koi_id"], por_koi, por_kepid)
+            dst.append({**r, **categorize(meta),
+                        "match": origen,
+                        "koi_period": meta.get("koi_period"),
+                        "koi_depth": meta.get("koi_depth"),
+                        "koi_prad": meta.get("koi_prad"),
+                        "koi_disposition": meta.get("koi_disposition")})
+
+    n_fallback = sum(1 for r in fn_categorized + fp_categorized if r["match"] != "koi_exacto")
+    if n_fallback:
+        print(f"  Nota: {n_fallback} error(es) sin KOI propio (noKOI/legacy) — "
+              f"metadatos por fallback de kepid.")
 
     fn_summary = summarize_errors(fn_categorized, "Falsos Negativos")
     fp_summary = summarize_errors(fp_categorized, "Falsos Positivos")

@@ -26,6 +26,6 @@
     0.9801,
     0.9772
   ],
-  "test_auc": 0.9726702508960574,
-  "retrain_elapsed_min": 3.9
+  "test_auc": 0.9457727878269843,
+  "retrain_elapsed_min": 8.1
 }
