@@ -221,6 +221,7 @@ def find_tls_periods(time: np.ndarray, flux: np.ndarray,
                      period_min: float = 0.5,
                      period_max: float = 300.0,
                      sde_min: float = 7.0,
+                     use_threads: int | None = None,
                      ) -> list[tuple[float, float, float, float]] | None:
     """
     Top-N candidatos de período via TLS — búsqueda multi-planeta adaptiva.
@@ -243,12 +244,16 @@ def find_tls_periods(time: np.ndarray, flux: np.ndarray,
         candidates = []
         t = time.copy()
         f = flux.copy()
+        power_kwargs = dict(period_min=period_min, period_max=period_max,
+                            n_transits_min=2, show_progress_bar=False)
+        # use_threads=1 evita el multiprocessing de TLS (frágil en Windows:
+        # deja workers zombie al interrumpir y choca con torch). Más lento pero
+        # robusto para corridas largas desatendidas.
+        if use_threads is not None:
+            power_kwargs["use_threads"] = use_threads
         for i in range(max(1, n_peaks)):
             model = transitleastsquares(t, f)
-            results = model.power(
-                period_min=period_min, period_max=period_max,
-                n_transits_min=2, show_progress_bar=False,
-            )
+            results = model.power(**power_kwargs)
             P, T0, dur = float(results.period), float(results.T0), float(results.duration)
             sde = float(getattr(results, "SDE", 0.0))
             # Corte adaptivo: tras el primer candidato, si la señal ya no es
